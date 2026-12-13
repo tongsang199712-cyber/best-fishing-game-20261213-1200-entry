@@ -1,7 +1,7 @@
 // Stillwater Ledger — the lake's cast of fish, spots and tackle.
 // Every name, colour and price here is original to this game.
 
-export const BUILD = 1;
+export const BUILD = 2;
 export const DAY_SECONDS = 240; // one full day on the water
 export const DAY_START_HOUR = 6; // dawn
 export const DAY_END_HOUR = 20; // dusk

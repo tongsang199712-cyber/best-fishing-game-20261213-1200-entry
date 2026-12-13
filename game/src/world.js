@@ -64,6 +64,7 @@ export class Run {
     this.bitingFish = null; // {species, kg, value, shadow}
     // fight
     this.fight = null;
+    this.stageHold = false; // screenshot staging freeze (shots.js)
     this.reelHeld = false;
     this.steer = 0; // -1 left, 0 none, 1 right
     // ambient fish shadows
@@ -199,6 +200,9 @@ export class Run {
     this.state = 'bite';
     this.biteTimer = ROD_HOOK_WINDOW[this.gear.rod];
     this.bobber.dip = 1;
+    // the interested shadow lunges the last stretch to the bobber
+    const near = [...this.shadows].sort((a, b) => Math.abs(a.x - this.bobber.x) - Math.abs(b.x - this.bobber.x))[0];
+    if (near) { near.interested = true; near.x = this.bobber.x - 10; near.y = LAKE.waterY + 24; }
     this.emit('bite', { x: this.bobber.x });
     this.say('IT PLUNGES! Hook it — NOW!');
   }
@@ -230,7 +234,14 @@ export class Run {
       }
       return;
     }
-    if (this.state === 'bite') { this.startFight(false); return; }
+    if (this.state === 'bite') {
+      // Hooking in the first blink of the window is a perfect hook:
+      // the fish starts the fight already a fifth of the way home.
+      const window = ROD_HOOK_WINDOW[this.gear.rod];
+      const perfect = this.biteTimer > window - 0.28;
+      this.startFight(false, perfect);
+      return;
+    }
     if (this.state === 'fight') { this.reelHeld = true; return; }
   }
 
@@ -239,20 +250,23 @@ export class Run {
     if (this.state === 'fight') this.reelHeld = false;
   }
 
-  startFight(lucky) {
+  startFight(lucky, perfect = false) {
     const fish = this.bitingFish;
     this.state = 'fight';
     this.fight = {
       species: fish.species, kg: fish.kg, value: fish.value,
-      progress: lucky ? 0.25 : 0.06,
+      progress: lucky ? 0.25 : perfect ? 0.2 : 0.06,
       tension: 42,
+      perfect,
       dart: 0, dartTimer: range(this.rng, 1.2, 2.2), dartDur: 0,
       redTime: 0, slackTime: 0,
       x: this.bobber.x, thrash: 0,
       startX: this.bobber.x,
     };
     this.emit('hook', { x: this.bobber.x });
-    this.say(`Hooked! Something ${fish.kg >= 2 ? 'heavy' : 'lively'} is on — hold to reel, ride the darts!`);
+    this.say(perfect
+      ? `PERFECT HOOK! Something ${fish.kg >= 2 ? 'heavy' : 'lively'} is already tiring — reel it home!`
+      : `Hooked! Something ${fish.kg >= 2 ? 'heavy' : 'lively'} is on — hold to reel, ride the darts!`);
   }
 
   endFight(caught, reason) {
@@ -296,6 +310,7 @@ export class Run {
     this.state = 'aim';
     this.bitingFish = null;
     this.fight = null;
+    this.stageHold = false;
     this.bobber = { x: LAKE.rodTip.x, y: LAKE.rodTip.y, vx: 0, vy: 0, inWater: false, dip: 0 };
     for (const s of this.shadows) s.interested = false;
   }
@@ -437,7 +452,9 @@ export class Run {
       if (this.waitTimer <= 0) this.startBite();
     } else if (this.state === 'bite') {
       this.bobber.dip = 1;
-      this.biteTimer -= dt;
+      // staged screenshots hold the plunge mid-window so the frame
+      // always shows the bite, the splash and the closing window
+      if (!this.stageHold) this.biteTimer -= dt;
       if (this.biteTimer <= 0) {
         this.say('Gone. It spat the hook and took the bait with it.', true);
         this.emit('escape', { x: this.bobber.x });
@@ -527,7 +544,7 @@ export class Run {
     this.biteTimer = ROD_HOOK_WINDOW[this.gear.rod];
     this.bobber.dip = 1;
     const near = this.shadows[0];
-    if (near) { near.interested = true; near.x = this.bobber.x - 42; near.y = LAKE.waterY + 22; near.size = 58; }
+    if (near) { near.interested = true; near.x = this.bobber.x - 16; near.y = LAKE.waterY + 24; near.size = 76; }
   }
 
   stageFight(speciesKey, progress = 0.45) {

@@ -71,6 +71,12 @@ export function drawFish(ctx, species, x, y, len, flip = 1, t = 0, alpha = 1) {
   ctx.fill();
   ctx.save();
   ctx.clip();
+  // a wet sheen along the back so the fish catches the light
+  const sheen = ctx.createLinearGradient(0, -h * 0.6, 0, h * 0.15);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.4)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(-len * 0.5, -h * 0.62, len, h * 0.8);
   if (species.pattern === 'stripes') {
     ctx.fillStyle = 'rgba(120,60,10,0.5)';
     for (let i = 0; i < 4; i++) ctx.fillRect(-len * 0.28 + i * len * 0.15, -h * 0.6, len * 0.06, h * 1.2);
@@ -163,12 +169,15 @@ export function fishSvg(species) {
   const whiskers = species.pattern === 'whiskers'
     ? '<path d="M255 68 Q285 80 292 96" stroke="#4d4636" stroke-width="3" fill="none"/><path d="M255 60 Q285 48 292 34" stroke="#4d4636" stroke-width="3" fill="none"/>'
     : '';
-  return `<svg viewBox="0 0 300 130" xmlns="http://www.w3.org/2000/svg">
+  return `<svg viewBox="0 0 300 130">
     <path d="M55 65 L18 32 L30 65 L18 98 Z" fill="${species.fin}"/>
     <path d="M48 65 C85 28 180 24 232 48 C255 58 262 65 232 82 C180 106 85 102 48 65 Z" fill="${species.body}"/>
     <path d="M48 65 C90 88 175 90 232 82 C180 106 85 102 48 65 Z" fill="${species.belly}" opacity="0.85"/>
     ${stripes}
     <path d="M120 38 Q150 14 178 34 Q150 44 120 38Z" fill="${species.fin}"/>
+    <path d="M168 78 Q150 100 132 92 Q146 74 168 78Z" fill="${species.fin}"/>
+    <path d="M204 44 Q216 65 204 86" stroke="rgba(23,58,77,.4)" stroke-width="3" fill="none"/>
+    <path d="M70 52 Q140 34 215 50" stroke="rgba(255,255,255,.5)" stroke-width="5" fill="none" stroke-linecap="round"/>
     <circle cx="222" cy="58" r="6" fill="#173a4d"/><circle cx="224" cy="56" r="2" fill="#fff"/>
     <path d="M252 66 L240 72" stroke="#173a4d" stroke-width="2.5"/>
     ${whiskers}
@@ -236,6 +245,20 @@ export class Renderer {
       ctx.ellipse(drift + 30 * s, cy + 5, 38 * s, 12 * s, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+    // two gulls crossing at dawn and dusk
+    if (run.dayT < 0.18 || run.dayT > 0.72) {
+      ctx.strokeStyle = 'rgba(23,58,77,0.55)';
+      ctx.lineWidth = 2;
+      for (const [off, gy, s] of [[0, 96, 1], [70, 118, 0.75]]) {
+        const gx = ((t * 16 + off * 3) % (W + 120)) - 60;
+        const flap = Math.sin(t * 6 + off) * 4 * s;
+        ctx.beginPath();
+        ctx.moveTo(gx - 11 * s, gy + flap);
+        ctx.quadraticCurveTo(gx - 4 * s, gy - 5 * s, gx, gy);
+        ctx.quadraticCurveTo(gx + 4 * s, gy - 5 * s, gx + 11 * s, gy + flap);
+        ctx.stroke();
+      }
+    }
     // hills + treeline
     ctx.fillStyle = rgb(sky.hill);
     ctx.beginPath();
@@ -259,6 +282,15 @@ export class Renderer {
     waterGrad.addColorStop(1, rgb(sky.deep));
     ctx.fillStyle = waterGrad;
     ctx.fillRect(0, WY, W, H - WY);
+    // the lake deepens toward the bottom of the frame
+    const depthShade = ctx.createLinearGradient(0, WY + 120, 0, H);
+    depthShade.addColorStop(0, 'rgba(6,26,42,0)');
+    depthShade.addColorStop(1, 'rgba(6,26,42,0.34)');
+    ctx.fillStyle = depthShade;
+    ctx.fillRect(0, WY + 120, W, H - WY - 120);
+    // a bright seam where water meets sky
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.fillRect(0, WY - 1, W, 2);
     // sun glitter path: short broken dashes, never a ladder
     ctx.fillStyle = 'rgba(255,230,160,0.16)';
     for (let i = 0; i < 34; i++) {
@@ -270,15 +302,39 @@ export class Renderer {
       const gw = 7 + frac * 16;
       ctx.fillRect(gx - gw / 2, gy, gw, 2);
     }
-    // depth band markers (faint buoys at band edges)
-    ctx.font = '11px Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    for (const [bx, label] of [[412, 'NEAR'], [588, 'MID'], [800, 'FAR']]) {
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.beginPath(); ctx.ellipse(bx, WY + 3, 9, 3.4, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.fillText(label, bx, WY + 20);
+    // depth bands: dashed dividers at the real band edges (bandOf
+    // thresholds), labels on dark chips so they read at a glance
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([4, 7]);
+    for (const ex of [493, 715]) {
+      ctx.beginPath(); ctx.moveTo(ex, WY + 8); ctx.lineTo(ex, WY + 78); ctx.stroke();
     }
+    ctx.setLineDash([]);
+    // (the band labels themselves paint after the spot props, so
+    // reeds and pads can never clip a letter off them)
+    // light rays slanting down from the surface
+    ctx.fillStyle = 'rgba(255,240,190,0.07)';
+    for (const [rx, rw] of [[300, 60], [560, 84], [790, 54]]) {
+      ctx.beginPath();
+      ctx.moveTo(rx, WY);
+      ctx.lineTo(rx + rw, WY);
+      ctx.lineTo(rx + rw + 90, WY + 240);
+      ctx.lineTo(rx + 90, WY + 240);
+      ctx.closePath(); ctx.fill();
+    }
+    // caustic sparkles drifting in the shallows
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    for (let i = 0; i < 26; i++) {
+      const hash = Math.sin(i * 311.7) * 12543.2;
+      const frac = hash - Math.floor(hash);
+      const sx = 240 + frac * 700 + Math.sin(t * 0.9 + i * 1.7) * 9;
+      const sy = WY + 26 + ((i * 53) % 210);
+      const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.6 + i * 2.1));
+      ctx.globalAlpha = tw * 0.5;
+      ctx.beginPath(); ctx.ellipse(sx, sy, 3.2, 1.1, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
     // waves
     ctx.strokeStyle = 'rgba(255,255,255,0.35)';
     ctx.lineWidth = 1.6;
@@ -291,25 +347,77 @@ export class Renderer {
       }
       ctx.stroke();
     }
+    // the lakebed: a sandy floor with stones, swaying weed and rising
+    // bubbles, so the deep half of the frame is a place, not a void
+    this.drawLakebed(ctx, t);
     // spot props
     this.drawSpotProps(ctx, run, t);
-    // fish shadows
+    // depth-band labels on dark chips, painted last over the props
+    // and seated below the surface action so a leaping fish or the
+    // plunge splash can never sit on a letter
+    ctx.font = 'bold 10px Verdana, sans-serif';
+    ctx.textAlign = 'center';
+    for (const [bx, label] of [[332, 'NEAR'], [668, 'MID'], [820, 'FAR']]) {
+      const w = ctx.measureText(label).width + 16;
+      ctx.fillStyle = 'rgba(13,44,61,0.62)';
+      ctx.beginPath(); ctx.roundRect(bx - w / 2, WY + 30, w, 17, 8); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,246,224,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(bx - w / 2, WY + 30, w, 17, 8); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,246,224,0.97)';
+      ctx.fillText(label, bx, WY + 42.5);
+    }
+    // fish shadows: a body, a wagging tail, a dorsal fin and a rim of
+    // surface light, so each one reads as a fish and not a smudge
     for (const s of run.shadows) {
       if (run.state === 'fight') continue;
-      const flip = s.vx >= 0 ? 1 : -1;
+      const flip = s.interested
+        ? (run.bobber.x >= s.x ? 1 : -1)
+        : (s.vx >= 0 ? 1 : -1);
+      const sy = s.y + Math.sin(s.phase) * 3;
+      if (s.interested) {
+        // a soft ring and a wake: this one is coming for the bobber
+        ctx.strokeStyle = `rgba(255,215,110,${0.35 + 0.2 * Math.sin(t * 5)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(s.x, sy + 2, s.size * 0.62, s.size * 0.2, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(s.x - flip * s.size * 0.6, sy);
+        ctx.lineTo(s.x - flip * (s.size * 0.6 + 26), sy - 7);
+        ctx.moveTo(s.x - flip * s.size * 0.6, sy);
+        ctx.lineTo(s.x - flip * (s.size * 0.6 + 26), sy + 7);
+        ctx.stroke();
+      }
       ctx.save();
-      ctx.globalAlpha = s.interested ? 0.5 : 0.3;
+      ctx.globalAlpha = s.interested ? 0.58 : 0.32;
       ctx.fillStyle = '#0d2c3d';
-      ctx.translate(s.x, s.y + Math.sin(s.phase) * 3);
+      ctx.translate(s.x, sy);
       ctx.scale(flip, 1);
+      const wag = Math.sin(s.phase * 2.4) * s.size * 0.09;
+      // tail with a wag
+      ctx.beginPath();
+      ctx.moveTo(-s.size * 0.42, 0);
+      ctx.lineTo(-s.size * 0.68, -s.size * 0.2 + wag);
+      ctx.lineTo(-s.size * 0.6, 0);
+      ctx.lineTo(-s.size * 0.68, s.size * 0.2 + wag);
+      ctx.closePath(); ctx.fill();
+      // body + dorsal fin
       ctx.beginPath();
       ctx.ellipse(0, 0, s.size / 2, s.size / 5.2, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.beginPath();
-      ctx.moveTo(-s.size / 2, 0);
-      ctx.lineTo(-s.size * 0.72, -s.size / 5 + Math.sin(s.phase * 2) * 3);
-      ctx.lineTo(-s.size * 0.72, s.size / 5 + Math.sin(s.phase * 2) * 3);
+      ctx.moveTo(-s.size * 0.08, -s.size * 0.16);
+      ctx.lineTo(s.size * 0.08, -s.size * 0.3);
+      ctx.lineTo(s.size * 0.16, -s.size * 0.13);
       ctx.closePath(); ctx.fill();
+      // rim light along the back
+      ctx.globalAlpha *= 0.8;
+      ctx.strokeStyle = 'rgba(190,230,245,0.5)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(0, -1, s.size / 2, s.size / 5.2, 0, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
       ctx.restore();
     }
     // dock + angler + rod + line
@@ -321,46 +429,125 @@ export class Renderer {
     // bobber + line end
     if (run.state === 'flight' || run.state === 'wait' || run.state === 'bite') {
       const b = run.bobber;
-      this.drawLine(ctx, run, b.x, b.y + (b.inWater ? b.dip * 9 + Math.sin(t * 3) * 1.6 : 0));
-      this.drawBobber(ctx, b.x, b.y + (b.inWater ? b.dip * 9 + Math.sin(t * 3) * 1.6 : 0), b.dip);
+      const by = b.y + (b.inWater ? b.dip * 11 + Math.sin(t * 3) * 1.6 : 0);
+      if (b.inWater) {
+        // a breathing ring so the eye always finds the bobber
+        for (let i = 0; i < 2; i++) {
+          const ph = (t * 0.55 + i * 0.5) % 1;
+          ctx.strokeStyle = `rgba(255,255,255,${0.5 * (1 - ph)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(b.x, WY + 4, 14 + ph * 26, (14 + ph * 26) * 0.3, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255,220,130,0.14)';
+        ctx.beginPath(); ctx.ellipse(b.x, WY + 5, 20, 6, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      this.drawLine(ctx, run, b.x, by, t);
+      this.drawBobber(ctx, b.x, by, b.dip);
       if (run.state === 'bite') {
-        ctx.fillStyle = '#d64541';
-        ctx.font = 'bold 44px Georgia, serif';
+        // a foam crown and thrown droplets that never leave the frame,
+        // so the plunge reads even in a still screenshot
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.beginPath(); ctx.ellipse(b.x, WY + 5, 26, 7, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(235,250,255,0.95)';
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI * (0.12 + i * 0.085);
+          const ph = (t * 1.7 + i * 0.23) % 1;
+          const dx = Math.cos(a) * (12 + ph * 26);
+          const dy = Math.sin(a) * (10 + ph * 20) + ph * ph * 16;
+          ctx.globalAlpha = 1 - ph * 0.55;
+          ctx.beginPath(); ctx.arc(b.x + dx, WY + dy, 2.8 - ph * 1.1, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        // a red shock ring around the plunge, then the shout
+        const rp = (t * 2.2) % 1;
+        ctx.strokeStyle = `rgba(214,69,65,${0.85 * (1 - rp)})`;
+        ctx.lineWidth = 3.4;
+        ctx.beginPath(); ctx.ellipse(b.x, WY + 4, 12 + rp * 44, (12 + rp * 44) * 0.32, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = 'rgba(214,69,65,0.5)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(b.x, WY + 4, 34, 11, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.font = 'bold 48px Georgia, serif';
         ctx.textAlign = 'center';
         const bob = Math.sin(t * 18) * 3;
-        ctx.fillText('!', b.x, WY - 34 + bob);
-        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-        ctx.lineWidth = 5;
-        ctx.strokeText('!', b.x, WY - 34 + bob);
-        ctx.fillText('!', b.x, WY - 34 + bob);
+        ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+        ctx.lineWidth = 6;
+        ctx.strokeText('!', b.x, WY - 36 + bob);
+        ctx.fillStyle = '#d64541';
+        ctx.fillText('!', b.x, WY - 36 + bob);
       }
     }
-    // fight fish: big, half out of the water, thrashing where the line ends
+    // fight fish: breaching clear of the surface, thrashing where the
+    // line ends, foam and droplets flying off its tail
     if (run.state === 'fight' && run.fight) {
       const f = run.fight;
-      const fy = WY + 2 + Math.sin(f.thrash) * 8;
-      this.drawLine(ctx, run, f.x, fy - 8);
-      const len = Math.min(165, 95 + f.kg * 22);
+      const flip = f.dart >= 0 ? 1 : -1;
+      const len = Math.min(212, 118 + f.kg * 24);
+      const leap = Math.abs(Math.sin(f.thrash * 0.9));
+      const fy = WY - 6 - leap * 20;
+      // churned foam patch + wake chevrons trailing the run
       ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.beginPath(); ctx.ellipse(f.x, WY + 8, len * 0.62, 9, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.beginPath(); ctx.ellipse(f.x, WY + 10, len * 0.85, 13, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(f.x, WY + 7, len * 0.6, 9, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.beginPath(); ctx.ellipse(f.x, WY + 10, len * 0.88, 13, 0, 0, Math.PI * 2); ctx.fill();
+      if (f.dart !== 0) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+        ctx.lineWidth = 2.4;
+        for (let i = 1; i <= 3; i++) {
+          const wx = f.x - f.dart * (len * 0.55 + i * 20);
+          ctx.beginPath();
+          ctx.moveTo(wx + f.dart * 7, WY + 2);
+          ctx.lineTo(wx - f.dart * 5, WY + 8);
+          ctx.lineTo(wx + f.dart * 7, WY + 14);
+          ctx.stroke();
+        }
+      }
+      // line runs to the fish's mouth, taut with tension
+      this.drawLine(ctx, run, f.x + flip * len * 0.44, fy - 2, t);
       ctx.save();
       ctx.translate(f.x, fy);
-      ctx.rotate(Math.sin(f.thrash * 0.7) * 0.16);
+      ctx.rotate(Math.sin(f.thrash * 0.7) * 0.3 - flip * 0.08);
       ctx.translate(-f.x, -fy);
-      drawFish(ctx, f.species, f.x, fy, len, f.dart >= 0 ? 1 : -1, f.thrash);
+      drawFish(ctx, f.species, f.x, fy, len, flip, f.thrash);
       ctx.restore();
+      // droplets sheeting off the tail and belly
+      ctx.fillStyle = 'rgba(235,250,255,0.9)';
+      for (let i = 0; i < 9; i++) {
+        const ph = (f.thrash * 0.35 + i * 0.37) % 1;
+        const dx = f.x - flip * len * (0.2 + ph * 0.45);
+        const dy = fy + 8 + ph * 26;
+        ctx.globalAlpha = 1 - ph;
+        ctx.beginPath(); ctx.arc(dx, dy, 2.6 - ph * 1.2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
       if (Math.random() < 0.22) this.burst(f.x + (Math.random() - 0.5) * 60, WY + 4);
+      // dock-ward pull: teal chevrons under the fish, brighter as it tires
+      ctx.strokeStyle = `rgba(87,184,201,${0.35 + f.progress * 0.5})`;
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 3; i++) {
+        const cx = f.x - 26 + i * 24;
+        ctx.beginPath();
+        ctx.moveTo(cx + 6, WY + 30);
+        ctx.lineTo(cx - 4, WY + 37);
+        ctx.lineTo(cx + 6, WY + 44);
+        ctx.stroke();
+      }
       if (f.dart !== 0) {
-        ctx.font = 'bold 34px Georgia, serif';
+        // the dart cue rides on a dark pill so it never fights the treeline
+        ctx.font = 'bold 26px Georgia, serif';
         ctx.textAlign = 'center';
-        ctx.strokeStyle = 'rgba(23,58,77,0.85)';
-        ctx.lineWidth = 6;
         const label = f.dart < 0 ? '◀◀ DART' : 'DART ▶▶';
-        ctx.strokeText(label, f.x, WY - 52);
+        const w = ctx.measureText(label).width + 30;
+        const px = Math.max(w / 2 + 6, Math.min(W - w / 2 - 6, f.x + f.dart * 30));
+        const py = WY - 96 - leap * 8;
+        ctx.fillStyle = 'rgba(23,58,77,0.88)';
+        ctx.beginPath(); ctx.roundRect(px - w / 2, py - 26, w, 38, 19); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,215,110,0.9)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(px - w / 2, py - 26, w, 38, 19); ctx.stroke();
         ctx.fillStyle = '#ffd76e';
-        ctx.fillText(label, f.x, WY - 52);
+        ctx.fillText(label, px, py + 2);
       }
     }
     // landed fish leaping by the bucket
@@ -388,6 +575,59 @@ export class Renderer {
       ctx.fillStyle = `rgba(235,250,255,${p.life})`;
       ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
     }
+  }
+
+  drawLakebed(ctx, t) {
+    const WY = LAKE.waterY, H = LAKE.height, W = LAKE.width;
+    // sandy floor with a soft top edge
+    const bedY = H - 44;
+    const bedGrad = ctx.createLinearGradient(0, bedY - 14, 0, H);
+    bedGrad.addColorStop(0, 'rgba(194,168,110,0)');
+    bedGrad.addColorStop(0.35, 'rgba(194,168,110,0.5)');
+    bedGrad.addColorStop(1, 'rgba(150,124,78,0.75)');
+    ctx.fillStyle = bedGrad;
+    ctx.fillRect(0, bedY - 14, W, H - bedY + 14);
+    // stones resting on the sand
+    ctx.fillStyle = 'rgba(90,104,110,0.55)';
+    for (const [sx, sw] of [[300, 26], [470, 18], [660, 30], [840, 20], [560, 14]]) {
+      ctx.beginPath(); ctx.ellipse(sx, H - 12, sw, sw * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    // weed tufts swaying off the floor
+    ctx.strokeStyle = 'rgba(46,110,72,0.6)';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    for (const wx of [262, 412, 592, 742, 898]) {
+      for (let i = 0; i < 3; i++) {
+        const sway = Math.sin(t * 1.3 + wx * 0.05 + i * 1.4) * 5;
+        ctx.beginPath();
+        ctx.moveTo(wx + i * 7, H - 6);
+        ctx.quadraticCurveTo(wx + i * 7 + sway * 0.4, H - 34, wx + i * 7 + sway, H - 58 - (i % 2) * 12);
+        ctx.stroke();
+      }
+    }
+    // a distant school drifting through the deep water
+    ctx.fillStyle = 'rgba(13,44,61,0.3)';
+    for (let i = 0; i < 5; i++) {
+      const fx = ((t * 9 + i * 46) % (W + 120)) - 60;
+      const fy = WY + 196 + Math.sin(t * 0.8 + i * 1.9) * 7 + (i % 2) * 12;
+      ctx.beginPath(); ctx.ellipse(fx, fy, 13, 3.6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(fx - 12, fy);
+      ctx.lineTo(fx - 19, fy - 4.4);
+      ctx.lineTo(fx - 19, fy + 4.4);
+      ctx.closePath(); ctx.fill();
+    }
+    // bubbles rising off the weed
+    ctx.strokeStyle = 'rgba(230,248,255,0.55)';
+    ctx.lineWidth = 1.2;
+    for (let i = 0; i < 8; i++) {
+      const bx = 270 + i * 92 + Math.sin(t * 1.1 + i * 2.3) * 4;
+      const rise = ((t * 14 + i * 37) % 120) / 120;
+      const by = H - 60 - rise * 120;
+      ctx.globalAlpha = 0.7 * (1 - rise * 0.6);
+      ctx.beginPath(); ctx.arc(bx, by, 1.8 + (i % 3) * 0.7, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 
   drawSpotProps(ctx, run, t) {
@@ -423,21 +663,52 @@ export class Renderer {
       ctx.fillStyle = '#ffd76e';
       ctx.beginPath(); ctx.arc(700, WY + 58, 4, 0, Math.PI * 2); ctx.fill();
     } else {
-      // deep channel buoys
+      // deep channel: a soft dark pool with slow current seams, marked
+      // by pennant posts (never bobber-shaped, so the eye keeps them apart)
+      const pool = ctx.createRadialGradient(600, WY + 205, 20, 600, WY + 205, 230);
+      pool.addColorStop(0, 'rgba(8,34,54,0.42)');
+      pool.addColorStop(1, 'rgba(8,34,54,0)');
+      ctx.fillStyle = pool;
+      ctx.beginPath(); ctx.ellipse(600, WY + 205, 230, 52, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(190,230,245,0.22)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 3; i++) {
+        const cy = WY + 182 + i * 22;
+        const drift = Math.sin(t * 0.7 + i * 2.2) * 14;
+        ctx.beginPath();
+        ctx.moveTo(470 + drift, cy);
+        ctx.quadraticCurveTo(600 + drift, cy + 7, 730 + drift, cy);
+        ctx.stroke();
+      }
       for (const bx of [470, 720]) {
         const bobY = WY + 4 + Math.sin(t * 2 + bx) * 2;
+        ctx.strokeStyle = '#5a3d1e';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(bx, bobY + 4); ctx.lineTo(bx, bobY - 22); ctx.stroke();
         ctx.fillStyle = '#e07b39';
-        ctx.beginPath(); ctx.arc(bx, bobY, 9, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(bx - 9, bobY - 2.4, 18, 4.8);
+        ctx.beginPath();
+        ctx.moveTo(bx, bobY - 22);
+        ctx.lineTo(bx + 17, bobY - 17 + Math.sin(t * 4 + bx) * 1.6);
+        ctx.lineTo(bx, bobY - 12);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.beginPath(); ctx.ellipse(bx, bobY + 5, 11, 3.2, 0, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.fillStyle = 'rgba(10,40,60,0.35)';
-      ctx.beginPath(); ctx.ellipse(600, WY + 210, 210, 42, 0, 0, Math.PI * 2); ctx.fill();
     }
   }
 
   drawDock(ctx, run, t) {
     const WY = LAKE.waterY;
+    // the dock's broken reflection in the water
+    ctx.fillStyle = 'rgba(20,44,60,0.2)';
+    for (const px of [30, 150]) {
+      for (let i = 0; i < 5; i++) {
+        const wob = Math.sin(t * 2.2 + i * 1.8 + px) * 3;
+        ctx.fillRect(px + wob, WY + 10 + i * 15, 14, 8);
+      }
+    }
+    ctx.fillStyle = 'rgba(20,44,60,0.13)';
+    ctx.beginPath(); ctx.ellipse(100, WY + 16, 105, 7, 0, 0, Math.PI * 2); ctx.fill();
     // posts + planks
     ctx.fillStyle = '#6b4a2a';
     ctx.fillRect(30, WY + 6, 14, 90);
@@ -497,18 +768,34 @@ export class Renderer {
     ctx.moveTo(grip.x - 8, grip.y + 5);
     ctx.quadraticCurveTo((grip.x + tip.x) / 2 + bend * 0.5, (grip.y + tip.y) / 2, tip.x, tip.y);
     ctx.stroke();
+    // the reel: a little drum under the grip that spins while reeling
+    const reelSpin = run.state === 'fight' && run.reelHeld ? t * 14 : 0;
+    ctx.fillStyle = '#8a6238';
+    ctx.beginPath(); ctx.arc(grip.x - 2, grip.y + 9, 6.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#5a3d1e';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(grip.x - 2, grip.y + 9, 6.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(grip.x - 2, grip.y + 9);
+    ctx.lineTo(grip.x - 2 + Math.cos(reelSpin) * 5.4, grip.y + 9 + Math.sin(reelSpin) * 5.4);
+    ctx.stroke();
     this.rodTipNow = tip;
   }
 
-  drawLine(ctx, run, x, y) {
+  drawLine(ctx, run, x, y, t = 0) {
     const tip = this.rodTipNow || LAKE.rodTip;
     const tension = run.state === 'fight' && run.fight ? run.fight.tension : 30;
     const sag = Math.max(2, 26 - tension * 0.24);
-    ctx.strokeStyle = tension > 82 ? 'rgba(214,69,65,0.95)' : 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = tension > 82 ? 2.2 : 1.6;
+    // the line itself carries the tension: slack white, working
+    // amber, singing red — and it trembles when the load is high
+    const jitter = tension > 62 ? Math.sin(t * 42) * 1.6 : 0;
+    ctx.strokeStyle = tension > 82
+      ? 'rgba(214,69,65,0.98)'
+      : tension > 62 ? 'rgba(255,196,64,0.95)' : 'rgba(255,255,255,0.88)';
+    ctx.lineWidth = tension > 82 ? 2.6 : tension > 62 ? 2.2 : 1.7;
     ctx.beginPath();
     ctx.moveTo(tip.x, tip.y);
-    ctx.quadraticCurveTo((tip.x + x) / 2, (tip.y + y) / 2 + sag, x, y);
+    ctx.quadraticCurveTo((tip.x + x) / 2, (tip.y + y) / 2 + sag + jitter, x, y);
     ctx.stroke();
   }
 
@@ -516,15 +803,28 @@ export class Renderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(dip * 0.5);
+    // shadow on the water so it sits in the scene
+    ctx.fillStyle = 'rgba(10,40,60,0.25)';
+    ctx.beginPath(); ctx.ellipse(2, 5, 13, 3.6, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#d64541';
-    ctx.beginPath(); ctx.arc(0, 0, 9.5, Math.PI, 0); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, 12.5, Math.PI, 0); ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.arc(0, 0, 9.5, 0, Math.PI); ctx.fill();
-    ctx.strokeStyle = 'rgba(23,58,77,0.45)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.arc(0, 0, 9.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 12.5, 0, Math.PI); ctx.fill();
+    // glossy highlight on the red cap
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath(); ctx.ellipse(-4.5, -6, 3.6, 2.2, -0.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(23,58,77,0.5)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(0, 0, 12.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-12.5, 0); ctx.lineTo(12.5, 0); ctx.stroke();
+    // antenna with a tip bead — the part that vanishes on the plunge
     ctx.fillStyle = '#173a4d';
-    ctx.fillRect(-1.2, -16, 2.4, 8);
+    ctx.fillRect(-1.4, -21, 2.8, 10);
+    ctx.fillStyle = '#ffd76e';
+    ctx.beginPath(); ctx.arc(0, -23, 3.4, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(23,58,77,0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(0, -23, 3.4, 0, Math.PI * 2); ctx.stroke();
     ctx.restore();
   }
 

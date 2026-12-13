@@ -22,7 +22,7 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 ## How it plays
 
 - **Cast** — aim with the mouse or ↑ ↓, hold Space / mouse to charge power, release to cast. Short casts meet the shallows; long casts reach the far band.
-- **Read the bobber** — nibbles dip it gently and mean nothing; the plunge (splash, red "!") is the bite. Hook inside the window or the fish spits the bait.
+- **Read the bobber** — nibbles dip it gently and mean nothing; the plunge (splash, red "!") is the bite. Hook inside the window or the fish spits the bait — hook in the first blink for a perfect hook and the fish starts the fight already tiring. Every landed fish is graded on the catch card: rarity stars and a size class from Small to Whopper.
 - **Fight** — hold to reel. Tension in the green tires the fish fastest, red snaps the line, slack shakes the hook free. When the fish darts ◀ or ▶, hold that arrow to ride the run.
 - **Spots & time** — keys 1/2/3 move between the Reeds, Deep Channel and Lily Pads; the sun crosses the sky and dusk changes what bites.
 - **The ledger** — eight species with weights, values and personal bests; sell the creel, buy tackle that lengthens the cast, widens the hook window, softens tension and draws rare fish; the day ends with a graded summary of what it was worth.

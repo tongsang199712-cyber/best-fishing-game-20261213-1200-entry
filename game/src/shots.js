@@ -6,7 +6,7 @@
 // buy, dusk) with the same actions a player uses and reports the
 // result in the page title for headless verification.
 
-import { SPOTS } from './config.js';
+import { SPOTS, fishValue, speciesByKey } from './config.js';
 
 function giveCreel(run, entries) {
   for (const [speciesKey, kg] of entries) {
@@ -24,19 +24,21 @@ function giveCreel(run, entries) {
 
 export function stageShot(run, shot) {
   if (shot === 'cover') {
-    // Mid-morning at the reeds: bobber down, a shadow closing in,
-    // two fish already in the log so the day reads as underway.
+    // Mid-morning at the reeds, held on the plunge itself: bobber
+    // vanished, splash flying, the fish on the line, hook window
+    // closing — the whole game readable in one frame. Three fish
+    // already in the log so the day reads as underway.
     run.startDay();
     run.dayT = 0.3;
-    giveCreel(run, [['perch', 0.62], ['minnow', 0.14]]);
+    giveCreel(run, [['perch', 0.62], ['minnow', 0.14], ['perch', 0.83]]);
     run.setSpot('reeds');
     run.stageCast(64, 34);
-    run.waitTimer = 1.6;
-    run.nibblesLeft = 1;
-    run.nibbleTimer = 0.4;
-    const near = run.shadows[0];
-    if (near) { near.interested = true; near.x = run.bobber.x - 48; near.y = 332; near.size = 60; }
-    run.say('A shadow slides toward the bobber…');
+    run.stageBite('perch');
+    run.stageHold = true;
+    run.biteTimer = 0.72;
+    const second = run.shadows[1];
+    if (second) { second.x = 545; second.y = 428; second.size = 46; second.vx = 10; }
+    run.say('IT PLUNGES! Hook it — NOW!');
     return;
   }
   if (shot === 'fight') {
@@ -48,7 +50,7 @@ export function stageShot(run, shot) {
     giveCreel(run, [['perch', 0.71], ['carp', 1.4]]);
     run.setSpot('deep');
     run.stageCast(88, 30);
-    run.stageFight('bass', 0.52);
+    run.stageFight('bass', 0.55);
     run.say('Dusk Bass on! Hold the green — ride the dart ▶▶');
     return;
   }
@@ -61,6 +63,18 @@ export function stageShot(run, shot) {
     run.setSpot('lilies');
     run.stageCast(52, 30);
     run.stageCatch('koi');
+    // a trophy-weight koi, so the catch card shows its badge at full shine
+    const koi = speciesByKey('koi');
+    const kg = 1.48;
+    const value = fishValue(koi, kg);
+    run.lastCatch.kg = kg;
+    run.lastCatch.value = value;
+    const landed = run.creel[run.creel.length - 1];
+    if (landed) { landed.kg = kg; landed.value = value; }
+    const rec = run.log.get('koi');
+    if (rec) { rec.bestKg = kg; rec.bestValue = value; }
+    run.bestCatch = run.lastCatch;
+    run.say(`Landed a Lantern Koi — ${kg.toFixed(2)} kg, worth ${value}c!`);
     return;
   }
   if (shot === 'shop') {
@@ -69,6 +83,10 @@ export function stageShot(run, shot) {
     run.dayT = 0.7;
     giveCreel(run, [['pike', 2.6], ['carp', 2.1], ['bass', 1.7], ['perch', 0.9], ['perch', 0.4]]);
     run.coins = 68;
+    // the bamboo rod is already bought, so the shop shows owned,
+    // next-tier and short-of-coins states side by side
+    run.owned.add('rod-bamboo');
+    run.gear.rod = 1;
     run.setSpot('reeds');
     run.overlay = 'shop';
     run.say('The creel is heavy. Time to talk tackle.');

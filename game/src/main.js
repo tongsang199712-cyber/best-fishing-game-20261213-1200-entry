@@ -18,7 +18,7 @@ window.__stillwater = run;
 const el = (id) => document.getElementById(id);
 const ui = {
   clock: el('chip-clock'), sunfill: el('sunfill'), coins: el('chip-coins'),
-  caught: el('chip-caught'), creel: el('chip-creel'),
+  caught: el('chip-caught'), creel: el('chip-creel'), best: el('chip-best'),
   toast: el('toast'), status: el('status'),
   action: el('btn-action'), hint: el('hint'),
   meterWrap: el('meter-wrap'), meterLabel: el('meter-label'), meterFill: el('meter-fill'),
@@ -81,11 +81,21 @@ function refreshShop() {
   sellBtn.textContent = run.creel.length
     ? `Sell the creel — ${run.creel.length} fish for ${run.creelValue}c`
     : 'Creel is empty — catch something first';
+  // the next tier up in each kind gets a NEXT tag, so the eye finds
+  // the upgrade path without reading every row
+  const nextIds = new Set();
+  for (const kind of ['rod', 'bait', 'line', 'net']) {
+    const next = SHOP.find((i) => Object.keys(i.tier)[0] === kind && run.gear[kind] < Object.values(i.tier)[0]);
+    if (next) nextIds.add(next.id);
+  }
   const html = SHOP.map((item) => {
     const [kind, tier] = Object.entries(item.tier)[0];
     const owned = run.gear[kind] >= tier;
     const afford = run.coins >= item.price;
-    return `<div class="shop-row${owned ? ' owned' : ''}"><div class="grow"><span class="shop-kind">${item.kind}</span><br><b>${item.name}</b><small>${item.desc}</small></div>${owned ? '<b>Yours</b>' : `<button class="buy-btn" data-buy="${item.id}" ${afford ? '' : 'disabled'}>${item.price}c</button>`}</div>`;
+    const buyCell = owned
+      ? '<b class="yours">✓ Yours</b>'
+      : `<span class="buy-cell"><button class="buy-btn" data-buy="${item.id}" ${afford ? '' : 'disabled'}>${item.price}c</button>${afford ? '' : `<small class="need">need ${item.price - run.coins}c more</small>`}</span>`;
+    return `<div class="shop-row${owned ? ' owned' : ''}"><div class="grow"><span class="shop-kind">${item.kind}</span>${nextIds.has(item.id) ? ' <span class="next-tag">NEXT</span>' : ''}<br><b>${item.name}</b><small>${item.desc}</small></div>${buyCell}</div>`;
   }).join('');
   if (html !== lastShopHtml) {
     el('shop-items').innerHTML = html;
@@ -96,12 +106,25 @@ function refreshShop() {
   }
 }
 
+function rarityStars(species) {
+  const r = species.rarity;
+  const n = r >= 20 ? 1 : r >= 12 ? 2 : r >= 8 ? 3 : r >= 3 ? 4 : 5;
+  return '★'.repeat(n) + '☆'.repeat(5 - n);
+}
+
+function sizeClass(c) {
+  const [lo, hi] = c.species.weight;
+  const frac = (c.kg - lo) / (hi - lo);
+  return frac >= 0.9 ? 'Whopper class' : frac >= 0.66 ? 'Trophy class' : frac >= 0.33 ? 'Fair class' : 'Small class';
+}
+
 function refreshCatch() {
   const c = run.lastCatch;
   if (!c) return;
   el('catch-kicker').textContent = c.isNew ? 'NEW SPECIES FOR THE LEDGER!' : c.isRecord ? 'A NEW PERSONAL BEST!' : 'LANDED!';
   el('catch-fish').innerHTML = fishSvg(c.species);
   el('catch-name').textContent = c.species.name;
+  el('catch-badge').textContent = `${rarityStars(c.species)} · ${sizeClass(c)}`;
   el('catch-stats').innerHTML =
     `<div class="stat-box"><b>${c.kg.toFixed(2)} kg</b><span>WEIGHT</span></div>` +
     `<div class="stat-box"><b>${c.value}c</b><span>VALUE</span></div>` +
@@ -159,6 +182,7 @@ function refreshActionBar() {
       ? 'RED! Ease off or the line snaps!'
       : f.tension < 12 ? 'Too slack — it will shake free. Reel!'
       : f.dart !== 0 ? `It darts ${f.dart < 0 ? '◀ LEFT — hold ←' : 'RIGHT ▶ — hold →'}!`
+      : f.perfect && f.progress < 0.35 ? 'Perfect hook! It starts tired — keep the green.'
       : 'Green reels fastest. Ease off before the red.';
     ui.progressFill.style.width = `${Math.round(f.progress * 100)}%`;
     ui.hint.textContent = 'Hold Space / mouse to reel · ← → ride the darts';
@@ -219,6 +243,7 @@ function refreshHud() {
   ui.coins.textContent = String(run.coins);
   ui.caught.textContent = String(run.totalCaught);
   ui.creel.textContent = `${run.creelValue}c`;
+  ui.best.textContent = run.bestCatch ? `${run.bestCatch.value}c` : '—';
   refreshLog();
   refreshTackle();
   refreshOverlays();
