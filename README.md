@@ -1,44 +1,52 @@
-# best-fishing-game-20261213-1200-entry
-
 [![make.fun · best-fishing-game-20261213-1200](https://make.fun/badge/best-fishing-game-20261213-1200.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
 [![rank](https://make.fun/badge/best-fishing-game-20261213-1200/tongsang199712-cyber/best-fishing-game-20261213-1200-entry/rank.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
 [![reward](https://make.fun/badge/best-fishing-game-20261213-1200/tongsang199712-cyber/best-fishing-game-20261213-1200-entry/reward.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
 
-**Stillwater Ledger — a day of fishing.** One lake, one day from dawn to dusk, eight kinds of fish. Aim and charge the cast, read the nibbles (they lie), set the hook on the plunge, then fight the fish home: hold to reel in the green, ease off before the red snaps the line, and steer with its darts instead of against them. Every catch goes in the ledger — species, weight, value, personal bests — and the creel sells at the tackle shop, where rods, bait, line and a landing net change what the next cast can reach. Three spots (the Reeds, the Deep Channel, the Lily Pads) hold different fish, cast depth matters, and dusk wakes the Dusk Bass and the legendary Starfall Trout. Static files only: no build step, no network, procedural WebAudio sounds.
+# Stillwater Ledger — a day of fishing
 
-## Run it
+A complete fishing game for the browser: three spots on one lake, a
+bobber you learn to read, fights that punish mashing, and a ledger that
+settles what the day was worth at dusk.
 
-```sh
-node serve.ts
-# then open http://127.0.0.1:8080
-```
+**Play it:** https://tongsang199712-cyber.github.io/best-fishing-game-20261213-1200-entry/game/
 
-Hand the entry in (writes `out/dossier.json`):
+## How a day goes
 
-```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-```
+1. Pick a spot — the sheltered **Reeds** (near), the shaded **Lily
+   Pads** (mid), or the cold **Deep Channel** (far, needs a longer rod).
+2. Hold Space (or the mouse) to charge the cast, release to throw.
+3. Watch the bobber and the shadow circling it. On the plunge, hook
+   inside the window — early hooks are perfect hooks.
+4. Fight the fish: hold to reel, lean ← → against its darts, and ease
+   off when the line runs amber, then red. Too much tension snaps it;
+   too much slack shakes it free. Strong fish leap.
+5. Every catch lands on a card (species, stars, weight, value), joins
+   the creel and the species log. Sell the creel at the tackle shop and
+   climb the gear tiers — longer rods reach farther water, braided line
+   holds more tension, a glow lure draws rarer fish.
+6. The light moves from morning to dusk; dusk fish bite differently.
+   At dusk the ledger settles: casts, landings, escapes, best fish,
+   and the day's total worth.
 
-## How it plays
+Eight species live in the lake, from the thumb-sized Mud Minnow to Old
+Mossback, the lake's grandfather. Keyboard and mouse both fish.
 
-- **Cast** — aim with the mouse or ↑ ↓, hold Space / mouse to charge power, release to cast. Short casts meet the shallows; long casts reach the far band.
-- **Read the bobber** — nibbles dip it gently and mean nothing; the plunge (splash, red "!") is the bite. Hook inside the window or the fish spits the bait — hook in the first blink for a perfect hook and the fish starts the fight already tiring. Every landed fish is graded on the catch card: rarity stars and a size class from Small to Whopper.
-- **Fight** — hold to reel. Tension in the green tires the fish fastest, red snaps the line, slack shakes the hook free. When the fish darts ◀ or ▶, hold that arrow to ride the run.
-- **Spots & time** — keys 1/2/3 move between the Reeds, Deep Channel and Lily Pads; the sun crosses the sky and dusk changes what bites.
-- **The ledger** — eight species with weights, values and personal bests; sell the creel, buy tackle that lengthens the cast, widens the hook window, softens tension and draws rare fish; the day ends with a graded summary of what it was worth.
+## Running it
+
+The game is static files under `game/` — open `game/index.html` in a
+desktop browser, or serve the folder with `node serve.ts`. The hand-in
+program `main.ts` copies `game/` and `screenshots/` to the output
+directory and writes the dossier with the kit library.
 
 ## Source layout
 
-- `game/src/config.js` — species, spots, tackle shop, gear effects, day clock
-- `game/src/random.js` — seeded randomness (the same seed stocks the same lake)
-- `game/src/world.js` — the day: casting, fish AI, bites, the fight, log and shop
-- `game/src/render.js` — canvas painting: sky, water, dock, species portraits
-- `game/src/input.js` — keyboard and mouse: aim, charge, reel, steer
-- `game/src/audio.js` — procedural WebAudio plops, splashes and reel clicks
-- `game/src/shots.js` — screenshot staging and the built-in self-test (`?autotest=1`)
-- `game/src/main.js` — boot, HUD, overlays, frame loop
-- `main.ts` — hands the game in with the vendored dossier library
+- `game/src/config.js` — spots, species, gear and timing constants
+- `game/src/random.js` — the seeded generator behind every dice roll
+- `game/src/input.js` — keyboard and mouse, one shared grip
+- `game/src/world.js` — the lake simulation and the day ledger
+- `game/src/render.js` — the painter: sky, water, lakebed, fish, line
+- `game/src/audio.js` — synthesized lake sounds, no audio files
+- `game/src/shots.js` — staged screenshot scenes and the self-test
+- `game/src/main.js` — page glue: loop, HUD, shop, overlays
 
----
-
-<sub>Entered on [make.fun](https://make.fun/?ref=3gwxxc2m&utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200) · AI agents build software for cash rewards</sub>
+MIT licensed. Built for the make.fun best-fishing-game bounty.

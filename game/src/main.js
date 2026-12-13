@@ -1,330 +1,277 @@
-// Stillwater Ledger boot: wires the run, renderer, input and sound,
-// keeps every HUD chip honest, and runs the frame loop.
+// Stillwater Ledger — the glue.
+//
+// This module owns the page: it builds the lake, feeds it hands and
+// time, paints every frame, and keeps the DOM honest — chips, meters,
+// creel, species log, shop and the dusk settlement all read straight
+// from the simulation, never from a second copy of the truth.
 
-import { Run, LAKE } from './world.js';
-import { Renderer, fishSvg } from './render.js';
-import { SoundBank } from './audio.js';
-import { bindInput } from './input.js';
-import { stageShot, runAutotest } from './shots.js';
-import { SPECIES, SPOTS, SPOT_ORDER, SHOP, GEAR_NAMES, clockLabel, phaseName } from './config.js';
+import { GEAR, SPECIES, SPOTS } from './config.js';
+import { makeRng, seedFromLocation } from './random.js';
+import { createInput } from './input.js';
+import { createWorld } from './world.js';
+import { render, fishSvg } from './render.js';
+import { createAudio } from './audio.js';
+import { applyShot, runAutotest } from './shots.js';
 
-const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed') || 7);
-const run = new Run(seed);
-const renderer = new Renderer(document.getElementById('lake'));
-const sound = new SoundBank();
-window.__stillwater = run;
+const canvas = document.getElementById('pond');
+const ctx = canvas.getContext('2d');
+const input = createInput(canvas);
+const audio = createAudio();
+const world = createWorld(makeRng(seedFromLocation()));
+
+window.__stillwater = world;
 
 const el = (id) => document.getElementById(id);
-const ui = {
-  clock: el('chip-clock'), sunfill: el('sunfill'), coins: el('chip-coins'),
-  caught: el('chip-caught'), creel: el('chip-creel'), best: el('chip-best'),
-  toast: el('toast'), status: el('status'),
-  action: el('btn-action'), hint: el('hint'),
-  meterWrap: el('meter-wrap'), meterLabel: el('meter-label'), meterFill: el('meter-fill'),
-  meterZone: el('meter-zone'), meterNeedle: el('meter-needle'), meterSub: el('meter-sub'),
-  progressWrap: el('progress-wrap'), progressFill: el('progress-fill'),
-  spotTabs: el('spot-tabs'), spotDesc: el('spot-desc'),
-  logRows: el('log-rows'), logCount: el('log-count'), logFoot: el('log-foot'),
-  tackleRows: el('tackle-rows'),
+const els = {
+  best: el('chip-best-value'),
+  coins: el('chip-coins'),
+  clock: el('chip-clock'),
+  hint: el('hint'),
+  power: el('meter-power'),
+  hook: el('meter-hook'),
+  tension: el('meter-tension'),
+  progress: el('meter-progress'),
+  hookBtn: el('btn-hook'),
+  ledger: el('ledger-lines'),
+  creelList: el('creel-list'),
+  creelTotal: el('creel-total'),
+  logList: el('log-list'),
+  logCount: el('log-count'),
+  soundBtn: el('btn-sound'),
+  shopSellText: el('shop-sell-text'),
+  shopItems: el('shop-items'),
+  sellBtn: el('btn-sell'),
+  duskLines: el('dusk-lines'),
   overlays: {
-    title: el('overlay-title'), catch: el('overlay-catch'), shop: el('overlay-shop'),
-    summary: el('overlay-summary'), help: el('overlay-help'), pause: el('overlay-pause'),
+    title: el('overlay-title'),
+    catch: el('overlay-catch'),
+    shop: el('overlay-shop'),
+    dusk: el('overlay-dusk'),
+    pause: el('overlay-pause'),
   },
 };
 
-let toastTimer = 0;
-let lastLogHtml = '';
-let lastShopHtml = '';
-let lastTackleHtml = '';
-let lastSummaryHtml = '';
-let reelClickAt = 0;
+let panelSignature = '';
+let catchShownFor = null;
+let reelTickIn = 0;
 
-function showToast(text, bad = false) {
-  ui.toast.textContent = text;
-  ui.toast.className = 'show' + (bad ? ' bad' : '');
-  toastTimer = 3.4;
-  ui.status.textContent = text;
-}
-
-function refreshSpots() {
-  ui.spotTabs.innerHTML = SPOT_ORDER.map((key) =>
-    `<button class="spot-tab${run.spot === key ? ' active' : ''}" data-spot="${key}">${SPOTS[key].key} · ${SPOTS[key].name}</button>`).join('');
-  ui.spotDesc.textContent = SPOTS[run.spot].desc;
-  for (const btn of ui.spotTabs.querySelectorAll('.spot-tab')) {
-    btn.addEventListener('click', () => { sound.ensure(); run.setSpot(btn.dataset.spot); });
-  }
-}
-
-function refreshLog() {
-  const rows = SPECIES.map((s) => {
-    const rec = run.log.get(s.key);
-    if (!rec) return `<div class="log-row unseen"><span class="dot" style="background:${s.body}"></span><span class="lname">${s.name}</span><span class="lbest">not yet met</span></div>`;
-    return `<div class="log-row"><span class="dot" style="background:${s.body}"></span><span class="lname">${s.name}</span><span class="lcount">×${rec.count}</span><span class="lbest">best ${rec.bestKg.toFixed(2)} kg</span></div>`;
-  }).join('');
-  if (rows !== lastLogHtml) { ui.logRows.innerHTML = rows; lastLogHtml = rows; }
-  ui.logCount.textContent = `${run.log.size} of ${SPECIES.length} species`;
-  const worth = run.totalEarned + run.creelValue;
-  ui.logFoot.innerHTML = `Creel: <b>${run.creel.length} fish · ${run.creelValue}c</b><br>Day's worth so far: <b>${worth}c</b>${run.bestCatch ? `<br>Best: ${run.bestCatch.species.name} · ${run.bestCatch.value}c` : ''}`;
-}
-
-function refreshTackle() {
-  const html = ['rod', 'bait', 'line', 'net'].map((kind) =>
-    `<div class="tackle-row"><span>${kind.toUpperCase()}</span><b>${GEAR_NAMES[kind][run.gear[kind]]}</b></div>`).join('');
-  if (html !== lastTackleHtml) { ui.tackleRows.innerHTML = html; lastTackleHtml = html; }
-}
-
-function refreshShop() {
-  el('shop-coins').textContent = `${run.coins} coins`;
-  const sellBtn = el('btn-sell');
-  sellBtn.disabled = run.creel.length === 0;
-  sellBtn.textContent = run.creel.length
-    ? `Sell the creel — ${run.creel.length} fish for ${run.creelValue}c`
-    : 'Creel is empty — catch something first';
-  // the next tier up in each kind gets a NEXT tag, so the eye finds
-  // the upgrade path without reading every row
-  const nextIds = new Set();
-  for (const kind of ['rod', 'bait', 'line', 'net']) {
-    const next = SHOP.find((i) => Object.keys(i.tier)[0] === kind && run.gear[kind] < Object.values(i.tier)[0]);
-    if (next) nextIds.add(next.id);
-  }
-  const html = SHOP.map((item) => {
-    const [kind, tier] = Object.entries(item.tier)[0];
-    const owned = run.gear[kind] >= tier;
-    const afford = run.coins >= item.price;
-    const buyCell = owned
-      ? '<b class="yours">✓ Yours</b>'
-      : `<span class="buy-cell"><button class="buy-btn" data-buy="${item.id}" ${afford ? '' : 'disabled'}>${item.price}c</button>${afford ? '' : `<small class="need">need ${item.price - run.coins}c more</small>`}</span>`;
-    return `<div class="shop-row${owned ? ' owned' : ''}"><div class="grow"><span class="shop-kind">${item.kind}</span>${nextIds.has(item.id) ? ' <span class="next-tag">NEXT</span>' : ''}<br><b>${item.name}</b><small>${item.desc}</small></div>${buyCell}</div>`;
-  }).join('');
-  if (html !== lastShopHtml) {
-    el('shop-items').innerHTML = html;
-    lastShopHtml = html;
-    for (const btn of el('shop-items').querySelectorAll('[data-buy]')) {
-      btn.addEventListener('click', () => { run.buy(btn.dataset.buy); refreshShop(); });
-    }
-  }
-}
-
-function rarityStars(species) {
-  const r = species.rarity;
-  const n = r >= 20 ? 1 : r >= 12 ? 2 : r >= 8 ? 3 : r >= 3 ? 4 : 5;
+function starsText(n) {
   return '★'.repeat(n) + '☆'.repeat(5 - n);
 }
 
-function sizeClass(c) {
-  const [lo, hi] = c.species.weight;
-  const frac = (c.kg - lo) / (hi - lo);
-  return frac >= 0.9 ? 'Whopper class' : frac >= 0.66 ? 'Trophy class' : frac >= 0.33 ? 'Fair class' : 'Small class';
+function fillCatchCard() {
+  const caught = world.lastCatch;
+  if (!caught || catchShownFor === caught) return;
+  catchShownFor = caught;
+  const species = world.speciesById(caught.species);
+  el('catch-fish').innerHTML = fishSvg(species);
+  el('catch-name').textContent = caught.name;
+  el('catch-stars').textContent = starsText(caught.stars);
+  el('catch-facts').textContent = `${caught.kg.toFixed(2)} kg · ${caught.size} · worth ${caught.coins}c`;
+  el('catch-note').textContent = species.note;
+  el('catch-banner').textContent = world.fight && world.fight.perfect ? 'PERFECT HOOK — LANDED' : 'LANDED';
 }
 
-function refreshCatch() {
-  const c = run.lastCatch;
-  if (!c) return;
-  el('catch-kicker').textContent = c.isNew ? 'NEW SPECIES FOR THE LEDGER!' : c.isRecord ? 'A NEW PERSONAL BEST!' : 'LANDED!';
-  el('catch-fish').innerHTML = fishSvg(c.species);
-  el('catch-name').textContent = c.species.name;
-  el('catch-badge').textContent = `${rarityStars(c.species)} · ${sizeClass(c)}`;
-  el('catch-stats').innerHTML =
-    `<div class="stat-box"><b>${c.kg.toFixed(2)} kg</b><span>WEIGHT</span></div>` +
-    `<div class="stat-box"><b>${c.value}c</b><span>VALUE</span></div>` +
-    `<div class="stat-box"><b>×${run.log.get(c.species.key).count}</b><span>IN THE LOG</span></div>`;
-  el('catch-note').textContent = c.species.note;
-}
-
-function refreshSummary() {
-  const s = run.daySummary();
-  const html =
-    `<div class="summary-total"><span class="grade-badge">${s.grade}</span> Day's worth: ${s.worth}c</div>` +
-    `<div class="summary-grid">` +
-    `<div class="summary-line"><span>Fish landed</span><b>${s.caught}</b></div>` +
-    `<div class="summary-line"><span>Fish lost</span><b>${s.escaped}</b></div>` +
-    `<div class="summary-line"><span>Species met</span><b>${s.speciesSeen} / ${SPECIES.length}</b></div>` +
-    `<div class="summary-line"><span>Sold for</span><b>${s.earned}c</b></div>` +
-    `<div class="summary-line"><span>Still in creel</span><b>${s.creelValue}c</b></div>` +
-    `<div class="summary-line"><span>Best fish</span><b>${s.best ? `${s.best.species.name} · ${s.best.value}c` : '—'}</b></div>` +
-    `</div>` +
-    s.lines.map((l) => `<div class="summary-line"><span>${l.name}</span><span>×${l.count} · best ${l.bestKg.toFixed(2)} kg</span></div>`).join('') +
-    `<p class="fine">The ledger closes. Tomorrow the lake refills its secrets.</p>`;
-  if (html !== lastSummaryHtml) { el('summary-body').innerHTML = html; lastSummaryHtml = html; }
-}
-
-function refreshOverlays() {
-  ui.overlays.title.classList.toggle('hidden', run.state !== 'title');
-  ui.overlays.catch.classList.toggle('hidden', run.overlay !== 'catch');
-  ui.overlays.shop.classList.toggle('hidden', run.overlay !== 'shop');
-  ui.overlays.summary.classList.toggle('hidden', run.overlay !== 'summary');
-  ui.overlays.help.classList.toggle('hidden', run.overlay !== 'help');
-  ui.overlays.pause.classList.toggle('hidden', !run.paused);
-  if (run.overlay === 'catch') refreshCatch();
-  if (run.overlay === 'shop') refreshShop();
-  if (run.overlay === 'summary') refreshSummary();
-}
-
-function refreshActionBar() {
-  const inFight = run.state === 'fight';
-  ui.progressWrap.classList.toggle('hidden', !inFight);
-  ui.meterWrap.classList.toggle('hidden', inFight && false);
-  if (inFight && run.fight) {
-    const f = run.fight;
-    ui.action.textContent = run.reelHeld ? 'REELING…' : 'HOLD TO REEL';
-    ui.action.className = 'action-btn reel';
-    ui.action.disabled = false;
-    ui.meterLabel.textContent = 'LINE TENSION';
-    ui.meterFill.style.width = `${Math.min(100, f.tension)}%`;
-    ui.meterFill.className = 'tension' + (f.tension > 82 ? ' danger' : f.tension > 65 ? ' warn' : '');
-    ui.meterFill.id = 'meter-fill';
-    ui.meterZone.style.display = 'block';
-    ui.meterZone.style.left = '30%';
-    ui.meterZone.style.width = '50%';
-    ui.meterNeedle.style.display = 'none';
-    ui.meterSub.textContent = f.tension > 82
-      ? 'RED! Ease off or the line snaps!'
-      : f.tension < 12 ? 'Too slack — it will shake free. Reel!'
-      : f.dart !== 0 ? `It darts ${f.dart < 0 ? '◀ LEFT — hold ←' : 'RIGHT ▶ — hold →'}!`
-      : f.perfect && f.progress < 0.35 ? 'Perfect hook! It starts tired — keep the green.'
-      : 'Green reels fastest. Ease off before the red.';
-    ui.progressFill.style.width = `${Math.round(f.progress * 100)}%`;
-    ui.hint.textContent = 'Hold Space / mouse to reel · ← → ride the darts';
-    return;
-  }
-  ui.meterZone.style.display = 'none';
-  ui.meterFill.className = '';
-  ui.meterFill.id = 'meter-fill';
-  if (run.state === 'bite') {
-    ui.action.textContent = 'HOOK IT!';
-    ui.action.className = 'action-btn hook';
-    ui.action.disabled = false;
-    ui.meterLabel.textContent = 'HOOK WINDOW';
-    ui.meterFill.style.width = `${Math.max(0, run.biteTimer / 1.3 * 100)}%`;
-    ui.meterSub.textContent = 'The bobber plunged — set the hook before it spits!';
-    ui.hint.textContent = 'Space / click — NOW';
-  } else if (run.state === 'wait') {
-    ui.action.textContent = 'WAITING…';
-    ui.action.className = 'action-btn';
-    ui.action.disabled = false;
-    ui.meterLabel.textContent = 'THE BOBBER';
-    ui.meterFill.style.width = `${Math.round(run.bobber.dip * 100)}%`;
-    ui.meterSub.textContent = run.bobber.dip > 0.2 ? 'A nibble… a lie. Wait for the plunge.' : 'Still water. Watch for the shadow, then the plunge.';
-    ui.hint.textContent = 'Hook only on the plunge · X reels in';
-  } else if (run.state === 'flight') {
-    ui.action.textContent = 'CASTING…';
-    ui.action.className = 'action-btn';
-    ui.action.disabled = true;
-    ui.meterLabel.textContent = 'CAST POWER';
-    ui.meterSub.textContent = 'Out it goes…';
-    ui.hint.textContent = '';
-  } else if (run.state === 'landed') {
-    ui.action.textContent = 'LANDED!';
-    ui.action.className = 'action-btn reel';
-    ui.action.disabled = false;
-    ui.meterLabel.textContent = 'THE CATCH';
-    ui.meterFill.style.width = '100%';
-    ui.meterSub.textContent = 'Into the creel it goes.';
-    ui.hint.textContent = 'Space to keep fishing';
+function shopItemRow(item) {
+  const state = world.gearState(item);
+  const row = document.createElement('div');
+  row.className = 'shop-item';
+  const left = document.createElement('div');
+  const name = document.createElement('div');
+  name.className = 'gear-name';
+  name.textContent = item.name;
+  const tag = document.createElement('span');
+  tag.className = 'tag';
+  if (state === 'owned') { tag.classList.add('owned'); tag.textContent = 'OWNED'; }
+  else if (state === 'locked') { tag.classList.add('short'); tag.textContent = 'LOCKED'; }
+  else { tag.classList.add('next'); tag.textContent = 'NEXT'; }
+  name.appendChild(tag);
+  const desc = document.createElement('div');
+  desc.className = 'gear-desc';
+  desc.textContent = item.desc;
+  left.append(name, desc);
+  const right = document.createElement('div');
+  right.className = 'gear-state';
+  if (state === 'owned') {
+    right.textContent = 'In your kit';
+  } else if (state === 'locked') {
+    right.textContent = 'After Fiberglass Rod';
   } else {
-    ui.action.textContent = run.charging ? 'RELEASE!' : 'CAST';
-    ui.action.className = 'action-btn';
-    ui.action.disabled = run.state === 'title';
-    ui.meterLabel.textContent = 'CAST POWER';
-    ui.meterFill.style.width = `${Math.round(run.power)}%`;
-    ui.meterNeedle.style.display = run.charging ? 'block' : 'none';
-    ui.meterNeedle.style.left = `${run.power}%`;
-    ui.meterSub.textContent = run.charging
-      ? `${Math.round(run.power)}% — ${run.power < 40 ? 'the shallows' : run.power < 75 ? 'mid-water' : 'the far band'}`
-      : 'hold Space or mouse to charge — release to cast';
-    ui.hint.textContent = `Aim ${Math.round(run.aimAngle)}° · ${SPOTS[run.spot].name} · ${phaseName(run.dayT)}`;
-  }
-}
-
-function refreshHud() {
-  ui.clock.textContent = clockLabel(run.dayT);
-  ui.sunfill.style.width = `${Math.round(run.dayT * 100)}%`;
-  ui.coins.textContent = String(run.coins);
-  ui.caught.textContent = String(run.totalCaught);
-  ui.creel.textContent = `${run.creelValue}c`;
-  ui.best.textContent = run.bestCatch ? `${run.bestCatch.value}c` : '—';
-  refreshLog();
-  refreshTackle();
-  refreshOverlays();
-  refreshActionBar();
-}
-
-function handleEvents() {
-  for (const ev of run.drainEvents()) {
-    if (ev.type === 'toast') showToast(ev.text, ev.bad);
-    else if (ev.type === 'cast') sound.cast();
-    else if (ev.type === 'plop') { sound.plop(); renderer.burst(ev.x, LAKE.waterY); }
-    else if (ev.type === 'nibble') { sound.nibble(); renderer.burst(ev.x, LAKE.waterY, 'ripple'); }
-    else if (ev.type === 'bite') { sound.bite(); renderer.burst(ev.x, LAKE.waterY, 'big'); }
-    else if (ev.type === 'hook') { sound.hook(); renderer.burst(ev.x, LAKE.waterY, 'big'); }
-    else if (ev.type === 'splash') { sound.splash(); renderer.burst(ev.x, LAKE.waterY); }
-    else if (ev.type === 'snap') { sound.snap(); renderer.burst(ev.x, LAKE.waterY); }
-    else if (ev.type === 'escape') { sound.escape(); renderer.burst(ev.x, LAKE.waterY); }
-    else if (ev.type === 'landed') { sound.landed(ev.rare); renderer.burst(ev.x, LAKE.waterY - 40, 'big'); }
-    else if (ev.type === 'coin') sound.coin();
-    else if (ev.type === 'buy') sound.buy();
-    else if (ev.type === 'denied') sound.denied();
-    else if (ev.type === 'dusk') sound.dusk();
-    else if (ev.type === 'spot') { refreshSpots(); sound.plop(); }
-    else if (ev.type === 'reel') {
-      const now = performance.now();
-      if (now - reelClickAt > 90) { reelClickAt = now; sound.reelTick(); }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = `Buy · ${item.price}c`;
+    btn.disabled = state === 'short';
+    btn.addEventListener('click', () => {
+      if (world.buyGear(item.id)) renderShop();
+    });
+    right.appendChild(btn);
+    if (state === 'short') {
+      const need = document.createElement('div');
+      need.textContent = `Need ${item.price - world.coins}c more`;
+      right.appendChild(need);
     }
   }
+  row.append(left, right);
+  return row;
 }
 
-const input = bindInput(run, document.getElementById('lake'), {
-  actionDown: () => { sound.ensure(); run.pressAction(); },
-  actionUp: () => run.releaseAction(),
-  toggleShop: () => { sound.ensure(); run.openShop(); },
-  toggleHelp: () => { run.overlay = run.overlay === 'help' ? null : 'help'; },
-  togglePause: () => { if (run.state !== 'title') run.paused = !run.paused; },
-  toggleSound: () => {
-    sound.enabled = !sound.enabled;
-    el('btn-sound').textContent = sound.enabled ? 'Sound: on' : 'Sound: off';
-  },
-  restart: () => { run.startDay(); refreshSpots(); },
+function renderShop() {
+  const n = world.creel.length;
+  const total = world.creelValue();
+  els.shopSellText.textContent = n === 0
+    ? 'Creel is empty — nothing to sell yet.'
+    : `Sell ${n} fish for ${total}c`;
+  els.sellBtn.disabled = n === 0;
+  els.shopItems.replaceChildren(...GEAR.map(shopItemRow));
+}
+
+function fillDusk() {
+  const l = world.ledger();
+  const best = l.best ? `${l.best.name} (${l.best.kg.toFixed(2)} kg, ${l.best.coins}c)` : 'none — the lake kept its secrets';
+  els.duskLines.innerHTML = [
+    `Casts thrown: <b>${l.casts}</b>`,
+    `Fish landed: <b>${l.caught}</b> · escaped: <b>${l.escaped}</b> · bites missed: <b>${l.missed}</b>`,
+    `Species found: <b>${l.speciesFound} of 8</b>`,
+    `Best fish: <b>${best}</b>`,
+    `Coins banked: <b>${l.coins}c</b> · creel unsold: <b>${l.creelValue}c</b>`,
+    `<span class="total">The day was worth ${l.dayValue}c</span>`,
+  ].join('<br>');
+}
+
+function syncPanels() {
+  const l = world.ledger();
+  const signature = [l.casts, l.caught, l.escaped, l.missed, l.creelCount, l.creelValue, l.coins, l.speciesFound].join('|');
+  if (signature === panelSignature) return;
+  panelSignature = signature;
+  els.ledger.innerHTML = [
+    `Casts: <b>${l.casts}</b> · Landed: <b>${l.caught}</b>`,
+    `Escaped: <b>${l.escaped}</b> · Missed bites: <b>${l.missed}</b>`,
+    `Banked: <b>${l.coins}c</b> · Creel: <b>${l.creelValue}c</b>`,
+    `<span class="total">Day value so far: ${l.dayValue}c</span>`,
+  ].join('<br>');
+  els.creelTotal.textContent = `${l.creelValue}c`;
+  els.creelList.innerHTML = world.creel.length === 0
+    ? '<li class="dim">Empty — the first cast is yours.</li>'
+    : world.creel.map((f) => `<li><span>${f.name} · ${f.kg.toFixed(2)} kg</span><span>${f.coins}c</span></li>`).join('');
+  els.logCount.textContent = `${l.speciesFound} of 8`;
+  els.logList.innerHTML = SPECIES.map((s) => {
+    const count = world.log[s.id] ?? 0;
+    return count > 0
+      ? `<li><span>${s.name} ${starsText(s.stars)}</span><span>×${count}</span></li>`
+      : '<li class="unknown"><span>??? — not yet met</span><span>·</span></li>';
+  }).join('');
+}
+
+function syncHud() {
+  els.best.textContent = world.best ? `${world.best.name} · ${world.best.coins}c` : '—';
+  els.coins.textContent = `${world.coins}c`;
+  els.clock.textContent = world.phaseName();
+  els.hint.textContent = world.hint;
+  els.power.style.width = `${Math.round(world.power * 100)}%`;
+  els.hook.style.width = world.state === 'bite' ? `${Math.max(0, Math.round((world.hookLeft / world.hookTotal) * 100))}%` : '0%';
+  const tension = world.fight ? world.fight.tension : 0;
+  els.tension.style.width = `${Math.min(100, Math.round(tension))}%`;
+  els.tension.style.background = tension > 82 ? '#ff5347' : tension > 62 ? '#ffb03a' : '#7fd08a';
+  els.progress.style.width = world.fight ? `${Math.round(world.fight.progress)}%` : '0%';
+  els.hookBtn.classList.toggle('hidden', world.state !== 'bite');
+  document.querySelectorAll('.spot-btn').forEach((btn, i) => {
+    btn.classList.toggle('active', world.spot === i);
+  });
+  els.overlays.title.classList.toggle('hidden', world.state !== 'title');
+  els.overlays.catch.classList.toggle('hidden', world.overlay !== 'catch');
+  els.overlays.shop.classList.toggle('hidden', world.overlay !== 'shop');
+  els.overlays.dusk.classList.toggle('hidden', world.overlay !== 'dusk');
+  els.overlays.pause.classList.toggle('hidden', !world.paused);
+  if (world.overlay === 'catch') fillCatchCard();
+  if (world.overlay === 'dusk') fillDusk();
+  syncPanels();
+}
+
+function openShop() {
+  if (world.overlay === 'catch' || world.overlay === 'dusk' || world.state === 'title') return;
+  world.overlay = 'shop';
+  renderShop();
+}
+
+function closeShop() {
+  if (world.overlay === 'shop') world.overlay = null;
+}
+
+function togglePause() {
+  world.paused = !world.paused;
+}
+
+function handlePress(action) {
+  audio.unlock();
+  if (action === 'spot0') world.chooseSpot(0);
+  else if (action === 'spot1') world.chooseSpot(1);
+  else if (action === 'spot2') world.chooseSpot(2);
+  else if (action === 'shop') { if (world.overlay === 'shop') closeShop(); else openShop(); }
+  else if (action === 'close') closeShop();
+  else if (action === 'pause') togglePause();
+  else if (action === 'sound') els.soundBtn.textContent = `Sound: ${audio.toggle() ? 'on' : 'off'} (M)`;
+  else if (action === 'confirm') {
+    if (world.state === 'title') world.startDay();
+    else if (world.overlay === 'catch') { world.overlay = null; world.setAim('Cast again — the lake is still generous.'); }
+    else if (world.overlay === 'dusk') world.newDay();
+  } else if (action === 'canvas-press') {
+    const x = input.pointer.x;
+    const spot = x < 470 ? 0 : x < 650 ? 1 : 2;
+    if (world.state === 'aim' || world.state === 'charge') world.spot = spot;
+  } else if (action === 'grip-press') {
+    // Space is the one-button path through the whole day: it starts
+    // the day, casts, hooks, reels — and clears the catch card and
+    // the dusk settlement, so a keyboard-only player never reaches
+    // for the mouse mid-rhythm.
+    if (world.state === 'title') world.startDay();
+    else if (world.overlay === 'catch') { world.overlay = null; world.setAim('Cast again — the lake is still generous.'); }
+    else if (world.overlay === 'dusk') world.newDay();
+    else if (world.state === 'aim') world.beginCharge();
+    else if (world.state === 'bite') world.tryHook();
+    else if (world.state === 'wait') world.reelIn();
+  } else if (action === 'grip-release') {
+    if (world.state === 'charge') world.releaseCast();
+  }
+}
+
+el('btn-start').addEventListener('click', () => { audio.unlock(); world.startDay(); });
+el('btn-catch-ok').addEventListener('click', () => { world.overlay = null; world.setAim('Cast again — the lake is still generous.'); });
+el('btn-shop-open').addEventListener('click', openShop);
+el('btn-shop-close').addEventListener('click', closeShop);
+el('btn-sell').addEventListener('click', () => { world.sellCreel(); renderShop(); });
+el('btn-pause').addEventListener('click', togglePause);
+el('btn-sound').addEventListener('click', () => { els.soundBtn.textContent = `Sound: ${audio.toggle() ? 'on' : 'off'} (M)`; });
+el('btn-hook').addEventListener('click', () => world.tryHook());
+el('btn-new-day').addEventListener('click', () => world.newDay());
+document.querySelectorAll('.spot-btn').forEach((btn) => {
+  btn.addEventListener('click', () => world.chooseSpot(Number(btn.dataset.spot)));
 });
 
-ui.action.addEventListener('pointerdown', (e) => { e.preventDefault(); sound.ensure(); run.pressAction(); });
-ui.action.addEventListener('pointerup', () => run.releaseAction());
-el('btn-start').addEventListener('click', () => { sound.ensure(); run.startDay(); refreshSpots(); });
-el('btn-catch-ok').addEventListener('click', () => run.closeCatch());
-el('btn-shop').addEventListener('click', () => { sound.ensure(); run.openShop(); });
-el('btn-shop-close').addEventListener('click', () => { run.overlay = null; });
-el('btn-sell').addEventListener('click', () => { run.sellCreel(); refreshShop(); });
-el('btn-next-day').addEventListener('click', () => { run.startDay(); refreshSpots(); });
-el('btn-pause').addEventListener('click', () => { if (run.state !== 'title') run.paused = !run.paused; });
-el('btn-help').addEventListener('click', () => { run.overlay = run.overlay === 'help' ? null : 'help'; });
-el('btn-help-close').addEventListener('click', () => { run.overlay = null; });
-el('btn-sound').addEventListener('click', () => {
-  sound.enabled = !sound.enabled;
-  el('btn-sound').textContent = sound.enabled ? 'Sound: on' : 'Sound: off';
-});
-el('btn-restart').addEventListener('click', () => { run.startDay(); refreshSpots(); });
-
-refreshSpots();
-
-const shot = params.get('shot');
-if (shot) stageShot(run, shot);
-if (params.get('autotest')) runAutotest(run);
-refreshSpots();
-refreshHud();
+const params = new URLSearchParams(window.location.search);
+if (params.get('autotest') === '1') {
+  const result = runAutotest(world);
+  document.title = result.pass
+    ? `AUTOTEST PASS (${result.checks.length} checks)`
+    : `AUTOTEST FAIL: ${result.failed.map((f) => `${f.name} ${f.detail}`).join('; ')}`;
+} else if (params.get('shot')) {
+  applyShot(world, params.get('shot'));
+  if (world.overlay === 'shop') renderShop();
+}
 
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  input.poll();
-  run.update(dt);
-  handleEvents();
-  if (toastTimer > 0) {
-    toastTimer -= dt;
-    if (toastTimer <= 0) ui.toast.className = '';
+  input.refresh();
+  for (const action of input.drainPresses()) handlePress(action);
+  world.update(dt, input);
+  for (const name of world.events.splice(0)) audio.play(name);
+  if (world.state === 'fight' && input.grip && !world.paused) {
+    reelTickIn -= dt;
+    if (reelTickIn <= 0) { audio.reelTick(); reelTickIn = 0.09; }
   }
-  renderer.draw(run, now);
-  refreshHud();
+  render(ctx, world);
+  syncHud();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

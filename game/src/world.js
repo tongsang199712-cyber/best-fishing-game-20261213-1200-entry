@@ -1,569 +1,500 @@
-// The lake day: cast, wait, read the nibbles, set the hook, fight the
-// fish home, log the catch, sell it, upgrade, and fish until dusk.
+// Stillwater Ledger — the lake simulation.
+//
+// One state machine runs the whole day: aim, charge, cast, wait, bite,
+// fight, landed. It knows nothing about pixels or speakers; it moves
+// numbers, keeps the ledger, and queues sound cues for whoever listens.
 
-import {
-  SPECIES, SPOTS, SHOP, DAY_SECONDS, ROD_CAST, ROD_HOOK_WINDOW,
-  LINE_TENSION, BAIT_RARE, BAIT_SPEED, NET_RATE, fishValue, speciesByKey,
-} from './config.js';
-import { makeRng, range, pickWeighted } from './random.js';
+import { BANDS, FIGHT, GEAR, SPECIES, SPOTS, TIMING } from './config.js';
 
-export const LAKE = {
-  width: 960, height: 600,
-  waterY: 302,
-  dockX: 150, dockY: 288,
-  rodTip: { x: 214, y: 196 },
-  castMinX: 270, castMaxX: 925,
-};
+export function createWorld(rng) {
+  const world = {
+    state: 'title',
+    overlay: null,
+    paused: false,
+    stageHold: false,
+    time: 0,
+    dayT: 0,
+    spot: 0,
+    power: 0,
+    castT: 0,
+    castFrom: { x: 150, y: 150 },
+    castTo: { x: 380, y: 196 },
+    bobber: { x: 380, y: 196, plunge: 0 },
+    band: 0,
+    biteIn: 0,
+    hookLeft: 0,
+    hookTotal: TIMING.hookWindowSeconds,
+    shadow: { x: 520, depth: 90, interest: 0, visible: false },
+    fight: null,
+    lastCatch: null,
+    creel: [],
+    coins: 0,
+    log: {},
+    best: null,
+    gear: new Set(['rod1']),
+    stats: { casts: 0, caught: 0, escaped: 0, missed: 0, earned: 0, sold: 0 },
+    totalCaught: 0,
+    escaped: 0,
+    ripples: [],
+    splashes: [],
+    events: [],
+    hint: 'Pick a spot, then hold Space to charge your cast.',
+  };
 
-export function bandOf(x) {
-  const t = (x - LAKE.castMinX) / (LAKE.castMaxX - LAKE.castMinX);
-  if (t < 0.34) return 'near';
-  if (t < 0.68) return 'mid';
-  return 'far';
-}
+  const emit = (name) => world.events.push(name);
+  const speciesById = (id) => SPECIES.find((s) => s.id === id);
 
-export class Run {
-  constructor(seed = 7) {
-    this.seed = seed;
-    this.reset();
+  function rodTier() {
+    if (world.gear.has('rod3')) return 3;
+    if (world.gear.has('rod2')) return 2;
+    return 1;
   }
 
-  reset() {
-    this.rng = makeRng(this.seed);
-    this.state = 'title'; // title | aim | flight | wait | bite | fight | landed
-    this.overlay = null; // null | catch | shop | summary | help
-    this.paused = false;
-    this.time = 0;
-    this.dayT = 0; // 0 dawn .. 1 dusk
-    this.dayOver = false;
-    this.duskAnnounced = false;
-    this.spot = 'reeds';
-    this.coins = 15;
-    this.gear = { rod: 0, bait: 0, line: 0, net: 0 };
-    this.owned = new Set();
-    this.creel = []; // {species, kg, value}
-    this.log = new Map(); // speciesKey -> {count, bestKg, bestValue}
-    this.totalCaught = 0;
-    this.totalEarned = 0;
-    this.totalSold = 0;
-    this.escaped = 0;
-    this.bestCatch = null;
-    this.events = [];
-    // casting
-    this.aimAngle = 28; // degrees above horizontal
-    this.charging = false;
-    this.power = 0;
-    this.powerDir = 1;
-    this.bobber = { x: LAKE.rodTip.x, y: LAKE.rodTip.y, vx: 0, vy: 0, inWater: false, dip: 0 };
-    this.castBand = 'near';
-    // waiting / bite
-    this.waitTimer = 0;
-    this.nibblesLeft = 0;
-    this.nibbleTimer = 0;
-    this.biteTimer = 0;
-    this.bitingFish = null; // {species, kg, value, shadow}
-    // fight
-    this.fight = null;
-    this.stageHold = false; // screenshot staging freeze (shots.js)
-    this.reelHeld = false;
-    this.steer = 0; // -1 left, 0 none, 1 right
-    // ambient fish shadows
-    this.shadows = [];
-    for (let i = 0; i < 6; i++) this.shadows.push(this.makeShadow());
-    this.lastCatch = null;
-    this.toast = '';
+  function lineLimit() {
+    return world.gear.has('line2') ? 120 : 100;
   }
 
-  makeShadow() {
-    const species = SPECIES[Math.floor(this.rng() * 5)];
-    return {
-      x: range(this.rng, 300, 920),
-      y: range(this.rng, LAKE.waterY + 40, LAKE.waterY + 190),
-      vx: range(this.rng, -14, 14) || 8,
-      species,
-      size: range(this.rng, 26, 54),
-      phase: range(this.rng, 0, Math.PI * 2),
-      interested: false,
-    };
+  function phaseName() {
+    const f = world.dayT / TIMING.daySeconds;
+    if (f < 0.3) return 'Morning';
+    if (f < 0.55) return 'Midday';
+    if (f < 0.8) return 'Afternoon';
+    return 'Dusk';
   }
 
-  emit(type, extra = {}) {
-    this.events.push({ type, ...extra });
+  function creelValue() {
+    return world.creel.reduce((sum, f) => sum + f.coins, 0);
   }
 
-  drainEvents() {
-    const out = this.events;
-    this.events = [];
-    return out;
+  function logCount() {
+    return Object.keys(world.log).length;
   }
 
-  say(text, bad = false) {
-    this.emit('toast', { text, bad });
+  function pickSpecies(band) {
+    const dusk = phaseName() === 'Dusk';
+    const entries = SPECIES
+      .filter((s) => s.bands.includes(band))
+      .map((s) => {
+        let weight = 10 - s.stars * 1.4;
+        if (dusk && (s.id === 'bass' || s.id === 'koi')) weight *= 1.8;
+        if (world.gear.has('lure2') && s.stars >= 4) weight *= 1.6;
+        return { value: s, weight: Math.max(0.6, weight) };
+      });
+    return rng.weighted(entries);
   }
 
-  // ---- day flow -------------------------------------------------------
-
-  startDay() {
-    const keepSeed = this.seed;
-    this.reset();
-    this.seed = keepSeed;
-    this.rng = makeRng(this.seed + Math.floor(Math.random() * 0)); // same lake each restart
-    this.state = 'aim';
-    this.say('Dawn on Stillwater. Aim, hold to charge, release to cast.');
+  function rollCatch(species) {
+    const kg = Math.round(rng.range(species.kg[0], species.kg[1]) * 100) / 100;
+    const span = species.kg[1] - species.kg[0];
+    const bulk = span > 0 ? (kg - species.kg[0]) / span : 0.5;
+    const coins = Math.max(2, Math.round(species.coins * (0.65 + bulk * 0.8)));
+    return { species: species.id, name: species.name, kg, coins, stars: species.stars, size: species.size };
   }
 
-  get creelValue() {
-    return this.creel.reduce((sum, f) => sum + f.value, 0);
+  function addRipple(x, y, strength = 1) {
+    world.ripples.push({ x, y, r: 2, strength, age: 0 });
+    if (world.ripples.length > 24) world.ripples.shift();
   }
 
-  get isDusk() {
-    return this.dayT >= 0.8;
-  }
-
-  setSpot(spot) {
-    if (!SPOTS[spot] || this.state === 'title' || this.dayOver) return;
-    if (this.state !== 'aim') {
-      this.say('Reel in first — then we can move spots.', true);
-      return;
+  function addSplash(x, y, count = 10) {
+    for (let i = 0; i < count; i++) {
+      world.splashes.push({
+        x, y,
+        vx: rng.range(-46, 46),
+        vy: rng.range(-120, -30),
+        age: 0,
+        life: rng.range(0.35, 0.7),
+      });
     }
-    this.spot = spot;
-    this.shadows = [];
-    for (let i = 0; i < 6; i++) this.shadows.push(this.makeShadow());
-    this.say(`${SPOTS[spot].name}. ${SPOTS[spot].desc}`);
-    this.emit('spot');
+    if (world.splashes.length > 90) world.splashes.splice(0, world.splashes.length - 90);
   }
 
-  // ---- casting ---------------------------------------------------------
-
-  beginCharge() {
-    if (this.state !== 'aim' || this.overlay || this.paused || this.dayOver) return;
-    this.charging = true;
-    this.power = 0;
-    this.powerDir = 1;
+  function setAim(hint) {
+    world.state = 'aim';
+    world.power = 0;
+    world.fight = null;
+    world.bobber.plunge = 0;
+    world.shadow.visible = false;
+    world.shadow.interest = 0;
+    if (hint) world.hint = hint;
   }
 
-  releaseCast() {
-    if (!this.charging) return;
-    this.charging = false;
-    this.castWith(this.power, this.aimAngle);
+  function startDay() {
+    world.overlay = null;
+    world.paused = false;
+    setAim('Hold Space to charge, release to cast into the reeds.');
+    emit('start');
   }
 
-  castWith(power, angleDeg) {
-    if (this.state !== 'aim') return;
-    const reach = ROD_CAST[this.gear.rod];
-    const t = Math.max(0.06, Math.min(1, power / 100));
-    const landX = LAKE.castMinX + (LAKE.castMaxX - LAKE.castMinX) * reach * t;
-    const angle = (angleDeg * Math.PI) / 180;
-    const dx = landX - LAKE.rodTip.x;
-    const dy = LAKE.waterY - LAKE.rodTip.y;
-    const flightT = 0.55 + t * 0.5;
-    this.bobber = {
-      x: LAKE.rodTip.x, y: LAKE.rodTip.y,
-      vx: dx / flightT,
-      vy: (dy - 0.5 * 900 * flightT * flightT) / flightT - Math.tan(angle) * 40,
-      inWater: false, dip: 0,
-    };
-    this.castBand = bandOf(landX);
-    this.state = 'flight';
-    this.emit('cast');
+  function newDay() {
+    world.dayT = 0;
+    world.creel = [];
+    world.stats = { casts: 0, caught: 0, escaped: 0, missed: 0, earned: 0, sold: 0 };
+    world.totalCaught = 0;
+    world.escaped = 0;
+    world.best = null;
+    startDay();
   }
 
-  landBobber() {
-    this.bobber.inWater = true;
-    this.bobber.y = LAKE.waterY;
-    this.state = 'wait';
-    const speed = BAIT_SPEED[this.gear.bait];
-    this.waitTimer = range(this.rng, 2.2, 5.2) * speed;
-    this.nibblesLeft = Math.floor(range(this.rng, 0, 3.4));
-    this.nibbleTimer = range(this.rng, 1.0, 2.2) * speed;
-    this.emit('plop', { x: this.bobber.x });
-    const bandName = { near: 'the shallows', mid: 'mid-water', far: 'the far band' }[this.castBand];
-    this.say(`Cast into ${bandName}. Watch the bobber…`);
+  function chooseSpot(index) {
+    if (world.state !== 'aim' && world.state !== 'title') return;
+    world.spot = index;
+    world.hint = `${SPOTS[index].name}: ${SPOTS[index].blurb} Hold Space to cast.`;
+    emit('spot');
   }
 
-  rollBitingFish() {
-    const band = this.castBand;
-    const candidates = SPECIES.filter((s) => s.spots.includes(this.spot) && s.bands.includes(band));
-    const pool = candidates.length ? candidates : SPECIES.filter((s) => s.spots.includes(this.spot));
-    const species = pickWeighted(this.rng, pool, (s) => {
-      let w = s.rarity;
-      if (s.rarity <= 5) w *= BAIT_RARE[this.gear.bait];
-      if (this.isDusk) w *= s.duskBoost;
-      return w;
-    });
-    const kg = Math.round(range(this.rng, species.weight[0], species.weight[1]) * 100) / 100;
-    return { species, kg, value: fishValue(species, kg) };
+  function beginCharge() {
+    if (world.state !== 'aim' || world.overlay || world.paused) return;
+    world.state = 'charge';
+    world.power = 0;
+    world.hint = 'Release to throw — fuller power reaches farther water.';
   }
 
-  startBite() {
-    this.bitingFish = this.rollBitingFish();
-    this.state = 'bite';
-    this.biteTimer = ROD_HOOK_WINDOW[this.gear.rod];
-    this.bobber.dip = 1;
-    // the interested shadow lunges the last stretch to the bobber
-    const near = [...this.shadows].sort((a, b) => Math.abs(a.x - this.bobber.x) - Math.abs(b.x - this.bobber.x))[0];
-    if (near) { near.interested = true; near.x = this.bobber.x - 10; near.y = LAKE.waterY + 24; }
-    this.emit('bite', { x: this.bobber.x });
-    this.say('IT PLUNGES! Hook it — NOW!');
-  }
-
-  // The one action button / Space / click, meaning depends on state.
-  pressAction() {
-    if (this.paused || this.dayOver) return;
-    if (this.overlay === 'catch') { this.closeCatch(); return; }
-    if (this.overlay) return;
-    if (this.state === 'title') { this.startDay(); return; }
-    if (this.state === 'aim') { this.beginCharge(); return; }
-    if (this.state === 'wait') {
-      // Hooking on a nibble: mostly scares the fish.
-      if (this.nibbleTimer < 0.35 && this.nibblesLeft >= 0) {
-        this.emit('splash', { x: this.bobber.x });
-        if (this.rng() < 0.18) {
-          this.bitingFish = this.rollBitingFish();
-          if (this.bitingFish.species.key !== 'minnow') {
-            this.bitingFish = { species: speciesByKey('minnow'), kg: 0.12, value: 3 };
-          }
-          this.startFight(true);
-          this.say('A lucky snatch — a minnow on the nibble!');
-        } else {
-          this.say('Too eager — that was only a nibble. The fish drifts off.', true);
-          this.resetToAim();
-        }
-      } else {
-        this.say('Not yet… wait for the plunge.', true);
-      }
-      return;
+  function releaseCast() {
+    if (world.state !== 'charge') return;
+    const want = SPOTS[world.spot].band;
+    const tier = rodTier();
+    let band = want;
+    if (want === 2 && tier < 2) {
+      band = 1;
+      world.hint = 'The bamboo rod falls short of the channel — a longer rod waits in the shop.';
+    } else if (want === 2 && world.power < 0.55) {
+      band = 1;
+      world.hint = 'Too soft a throw for the channel — charge fuller next cast.';
+    } else if (want === 1 && world.power < 0.2) {
+      band = 0;
+      world.hint = 'A gentle lob into the near water.';
     }
-    if (this.state === 'bite') {
-      // Hooking in the first blink of the window is a perfect hook:
-      // the fish starts the fight already a fifth of the way home.
-      const window = ROD_HOOK_WINDOW[this.gear.rod];
-      const perfect = this.biteTimer > window - 0.28;
-      this.startFight(false, perfect);
-      return;
-    }
-    if (this.state === 'fight') { this.reelHeld = true; return; }
+    const span = BANDS[band];
+    const reach = band === want ? world.power : 0.85;
+    world.castTo = { x: span.x0 + 26 + reach * (span.x1 - span.x0 - 52), y: 196 };
+    world.castFrom = { x: 158, y: 128 };
+    world.castT = 0;
+    world.band = band;
+    world.state = 'cast';
+    world.stats.casts += 1;
+    emit('cast');
   }
 
-  releaseAction() {
-    if (this.state === 'aim' && this.charging) { this.releaseCast(); return; }
-    if (this.state === 'fight') this.reelHeld = false;
+  function landCast() {
+    world.bobber = { x: world.castTo.x, y: 196, plunge: 0 };
+    const lure = world.gear.has('lure2') ? 0.7 : 1;
+    world.biteIn = rng.range(TIMING.biteWaitMin, TIMING.biteWaitMax) * lure;
+    world.shadow.visible = true;
+    world.shadow.x = world.bobber.x + rng.range(90, 170);
+    world.shadow.depth = rng.range(60, 120);
+    world.state = 'wait';
+    world.hint = 'Watch the bobber. A shadow is circling…';
+    addRipple(world.bobber.x, 196, 1.4);
+    addSplash(world.bobber.x, 196, 6);
+    emit('plop');
   }
 
-  startFight(lucky, perfect = false) {
-    const fish = this.bitingFish;
-    this.state = 'fight';
-    this.fight = {
-      species: fish.species, kg: fish.kg, value: fish.value,
-      progress: lucky ? 0.25 : perfect ? 0.2 : 0.06,
-      tension: 42,
+  function reelIn() {
+    if (world.state !== 'wait' && world.state !== 'cast') return;
+    setAim('Reeled in. Pick a spot and cast again.');
+    emit('reel');
+  }
+
+  function startBite() {
+    world.state = 'bite';
+    world.hookLeft = TIMING.hookWindowSeconds;
+    world.hookTotal = TIMING.hookWindowSeconds;
+    world.bobber.plunge = 1;
+    addSplash(world.bobber.x, 196, 16);
+    addRipple(world.bobber.x, 196, 2.2);
+    world.hint = 'It plunged! Hook it before the window drains!';
+    emit('bite');
+  }
+
+  function missBite() {
+    world.stats.missed += 1;
+    setAim('Too slow — the fish spat the hook. Cast again.');
+    emit('miss');
+  }
+
+  function tryHook() {
+    if (world.state !== 'bite') return;
+    const used = world.hookTotal - world.hookLeft;
+    const perfect = used <= TIMING.perfectWindowSeconds;
+    const species = pickSpecies(world.band);
+    world.fight = {
+      species: species.id,
+      name: species.name,
+      strength: species.fight,
+      tension: perfect ? 8 : 22,
+      progress: perfect ? 30 : 12,
+      dart: 0,
+      dartIn: rng.range(FIGHT.dartSeconds[0], FIGHT.dartSeconds[1]),
+      fishX: world.bobber.x,
+      fishDepth: 90,
+      leap: 0,
+      leapIn: rng.range(2.2, 4.2),
+      slack: 0,
       perfect,
-      dart: 0, dartTimer: range(this.rng, 1.2, 2.2), dartDur: 0,
-      redTime: 0, slackTime: 0,
-      x: this.bobber.x, thrash: 0,
-      startX: this.bobber.x,
     };
-    this.emit('hook', { x: this.bobber.x });
-    this.say(perfect
-      ? `PERFECT HOOK! Something ${fish.kg >= 2 ? 'heavy' : 'lively'} is already tiring — reel it home!`
-      : `Hooked! Something ${fish.kg >= 2 ? 'heavy' : 'lively'} is on — hold to reel, ride the darts!`);
+    world.state = 'fight';
+    world.hint = perfect
+      ? 'Perfect hook! Hold to reel — lean against its darts.'
+      : 'Hooked! Hold to reel, ease off when the line runs red.';
+    addSplash(world.bobber.x, 196, 12);
+    emit('hook');
   }
 
-  endFight(caught, reason) {
-    const fight = this.fight;
-    this.fight = null;
-    this.reelHeld = false;
-    if (!caught) {
-      this.escaped++;
-      this.emit(reason === 'snap' ? 'snap' : 'escape', { x: fight ? fight.x : this.bobber.x });
-      this.say(reason === 'snap'
-        ? 'SNAP! The line gave up before the fish did.'
-        : 'It shook free in the slack. Keep some tension on.', true);
-      this.resetToAim();
+  function endFightEscaped(reason) {
+    world.stats.escaped += 1;
+    world.escaped += 1;
+    const name = world.fight ? world.fight.name : 'The fish';
+    setAim(reason === 'snap'
+      ? `The line snapped — the ${name} is gone. Ease off in the red.`
+      : `Slack line — the ${name} shook free. Keep some pressure on.`);
+    emit(reason === 'snap' ? 'snap' : 'escape');
+  }
+
+  function landFish() {
+    const species = speciesById(world.fight.species);
+    const caught = rollCatch(species);
+    world.creel.push(caught);
+    world.lastCatch = caught;
+    world.log[species.id] = (world.log[species.id] ?? 0) + 1;
+    world.stats.caught += 1;
+    world.totalCaught += 1;
+    if (!world.best || caught.coins > world.best.coins) world.best = caught;
+    world.state = 'landed';
+    world.overlay = 'catch';
+    world.hint = `${caught.name} in the creel — worth ${caught.coins}c.`;
+    addSplash(190, 196, 14);
+    emit('land');
+  }
+
+  function updateFight(dt, input) {
+    const f = world.fight;
+    f.dartIn -= dt;
+    if (f.dartIn <= 0) {
+      f.dart = rng.pick([-1, 0, 1, 1, -1]);
+      f.dartIn = rng.range(FIGHT.dartSeconds[0], FIGHT.dartSeconds[1]);
+      if (f.dart !== 0) emit('dart');
+    }
+    const countered = f.dart !== 0 && input.lean === -f.dart;
+    const rodBoost = rodTier() === 3 ? 1.25 : 1;
+    if (input.grip) {
+      const reel = (FIGHT.reelRate * rodBoost) / (0.8 + f.strength * 0.22);
+      f.progress += reel * (countered ? 1.2 : f.dart !== 0 ? 0.82 : 1) * dt;
+      const rise = FIGHT.tensionRise * (0.72 + f.strength * 0.26) * (rodTier() === 3 ? 0.85 : 1);
+      f.tension += rise * (countered ? 0.5 : f.dart !== 0 ? 1.3 : 1) * dt;
+      f.slack = 0;
+    } else {
+      f.tension -= FIGHT.tensionFall * dt;
+      f.progress -= FIGHT.slipRate * dt;
+      if (f.progress <= 1) f.slack += dt;
+      else f.slack = 0;
+    }
+    f.tension = Math.max(0, f.tension);
+    f.fishX += f.dart * 62 * dt + (input.grip ? -26 * dt : 10 * dt);
+    f.fishX = Math.max(215, Math.min(845, f.fishX));
+    f.fishDepth = 78 + Math.sin(world.time * 1.7) * 22 + (100 - f.progress) * 0.25;
+    f.leapIn -= dt;
+    if (f.leapIn <= 0 && f.leap <= 0) {
+      f.leap = 0.85;
+      f.leapIn = rng.range(2.6, 5);
+      addSplash(f.fishX, 196, 12);
+      emit('leap');
+    }
+    if (f.leap > 0) f.leap -= dt;
+    if (f.tension >= lineLimit()) { endFightEscaped('snap'); return; }
+    if (f.progress >= 100) { landFish(); return; }
+    if (f.progress <= 0 || f.slack >= FIGHT.slackGraceSeconds) { endFightEscaped('slack'); return; }
+    if (f.tension > 82) world.hint = 'Red line! Release before it snaps!';
+    else if (f.dart !== 0) world.hint = f.dart > 0 ? 'It darts right — lean LEFT (←) and reel!' : 'It darts left — lean RIGHT (→) and reel!';
+    else world.hint = 'Hold to reel while the line is calm.';
+  }
+
+  function update(dt, input) {
+    world.time += dt;
+    for (const r of world.ripples) { r.age += dt; r.r += 26 * dt; }
+    world.ripples = world.ripples.filter((r) => r.age < 1.6);
+    for (const s of world.splashes) {
+      s.age += dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vy += 320 * dt;
+    }
+    world.splashes = world.splashes.filter((s) => s.age < s.life);
+    if (world.paused || world.overlay === 'catch' || world.overlay === 'shop' || world.overlay === 'dusk') return;
+    if (world.state === 'title') return;
+    if (world.stageHold) return;
+
+    world.dayT += dt;
+    if (world.dayT >= TIMING.daySeconds && world.state === 'aim') {
+      world.overlay = 'dusk';
+      world.hint = 'Dusk. The ledger settles the day.';
+      emit('dusk');
       return;
     }
-    const entry = { species: fight.species, kg: fight.kg, value: fight.value };
-    this.creel.push(entry);
-    this.totalCaught++;
-    const prev = this.log.get(fight.species.key);
-    const isNew = !prev;
-    const isRecord = prev ? fight.kg > prev.bestKg : false;
-    this.log.set(fight.species.key, {
-      count: (prev ? prev.count : 0) + 1,
-      bestKg: Math.max(prev ? prev.bestKg : 0, fight.kg),
-      bestValue: Math.max(prev ? prev.bestValue : 0, fight.value),
-    });
-    if (!this.bestCatch || fight.value > this.bestCatch.value) this.bestCatch = entry;
-    this.lastCatch = { ...entry, isNew, isRecord };
-    this.state = 'landed';
-    this.overlay = 'catch';
-    this.emit('landed', { x: LAKE.dockX + 60, rare: fight.species.rarity <= 5 });
-    this.say(`Landed a ${fight.species.name} — ${fight.kg.toFixed(2)} kg, worth ${fight.value}c!`);
-  }
 
-  closeCatch() {
-    this.overlay = null;
-    this.resetToAim();
-  }
-
-  resetToAim() {
-    this.state = 'aim';
-    this.bitingFish = null;
-    this.fight = null;
-    this.stageHold = false;
-    this.bobber = { x: LAKE.rodTip.x, y: LAKE.rodTip.y, vx: 0, vy: 0, inWater: false, dip: 0 };
-    for (const s of this.shadows) s.interested = false;
-  }
-
-  reelIn() {
-    if (this.state === 'wait' || this.state === 'bite') {
-      this.say('Reeled in empty. Cast again when ready.');
-      this.resetToAim();
+    if (world.state === 'charge') {
+      world.power = Math.min(1, world.power + dt / TIMING.chargeSeconds);
+    } else if (world.state === 'cast') {
+      world.castT += dt / TIMING.castFlightSeconds;
+      if (world.castT >= 1) landCast();
+    } else if (world.state === 'wait') {
+      world.biteIn -= dt;
+      const approach = Math.max(0, Math.min(1, 1 - world.biteIn / 1.4));
+      world.shadow.interest = approach;
+      world.shadow.x += (world.bobber.x - world.shadow.x) * Math.min(1, dt * (0.4 + approach * 1.6));
+      if (world.biteIn <= 0) startBite();
+    } else if (world.state === 'bite') {
+      world.hookLeft -= dt;
+      if (world.hookLeft <= 0) missBite();
+    } else if (world.state === 'fight') {
+      updateFight(dt, input);
     }
   }
 
-  // ---- shop --------------------------------------------------------------
-
-  sellCreel() {
-    if (!this.creel.length) return 0;
-    const total = this.creelValue;
-    this.coins += total;
-    this.totalEarned += total;
-    this.totalSold += this.creel.length;
-    this.creel = [];
-    this.emit('coin');
-    this.say(`Sold the creel for ${total}c. The ledger smiles.`);
+  function sellCreel() {
+    if (world.creel.length === 0) return 0;
+    const total = creelValue();
+    world.coins += total;
+    world.stats.earned += total;
+    world.stats.sold += world.creel.length;
+    world.creel = [];
+    emit('coin');
     return total;
   }
 
-  buy(itemId) {
-    const item = SHOP.find((i) => i.id === itemId);
-    if (!item || this.owned.has(itemId)) return false;
-    const [kind, tier] = Object.entries(item.tier)[0];
-    if (this.gear[kind] >= tier) return false;
-    if (this.coins < item.price) {
-      this.emit('denied');
-      this.say(`Not enough coins for the ${item.name} — sell some fish first.`, true);
-      return false;
-    }
-    this.coins -= item.price;
-    this.owned.add(itemId);
-    this.gear[kind] = tier;
-    this.emit('buy');
-    this.say(`${item.name} is yours. ${item.desc}`);
+  function gearState(item) {
+    if (world.gear.has(item.id)) return 'owned';
+    if (item.id === 'rod3' && !world.gear.has('rod2')) return 'locked';
+    return world.coins >= item.price ? 'ready' : 'short';
+  }
+
+  function buyGear(id) {
+    const item = GEAR.find((g) => g.id === id);
+    if (!item || world.gear.has(id)) return false;
+    if (item.id === 'rod3' && !world.gear.has('rod2')) return false;
+    if (world.coins < item.price) return false;
+    world.coins -= item.price;
+    world.gear.add(id);
+    emit('buy');
     return true;
   }
 
-  openShop() {
-    if (this.state === 'title' || this.dayOver) return;
-    if (this.state === 'fight' || this.state === 'bite') {
-      this.say('Not mid-fight! Land it first.', true);
-      return;
-    }
-    this.overlay = this.overlay === 'shop' ? null : 'shop';
-  }
-
-  // ---- the day's worth -----------------------------------------------------
-
-  daySummary() {
-    const speciesSeen = this.log.size;
-    const worth = this.totalEarned + this.creelValue;
-    let grade = 'D';
-    if (worth >= 320) grade = 'S';
-    else if (worth >= 210) grade = 'A';
-    else if (worth >= 130) grade = 'B';
-    else if (worth >= 70) grade = 'C';
-    const lines = [...this.log.entries()].map(([key, rec]) => {
-      const s = speciesByKey(key);
-      return { name: s.name, count: rec.count, bestKg: rec.bestKg };
-    }).sort((a, b) => b.count - a.count);
+  function ledger() {
     return {
-      caught: this.totalCaught, escaped: this.escaped, speciesSeen,
-      earned: this.totalEarned, creelValue: this.creelValue, worth,
-      best: this.bestCatch, grade, lines,
+      casts: world.stats.casts,
+      caught: world.stats.caught,
+      escaped: world.stats.escaped,
+      missed: world.stats.missed,
+      creelCount: world.creel.length,
+      creelValue: creelValue(),
+      coins: world.coins,
+      earned: world.stats.earned,
+      best: world.best,
+      speciesFound: logCount(),
+      dayValue: world.coins + creelValue(),
     };
   }
 
-  endDay() {
-    this.dayOver = true;
-    this.overlay = 'summary';
-    this.state = 'aim';
-    this.emit('dusk');
-    this.say('Dusk settles. Time to read the ledger.');
+  function seedCreel(list) {
+    world.creel = list.map(([id, kg, coins]) => {
+      const s = speciesById(id);
+      return { species: id, name: s.name, kg, coins, stars: s.stars, size: s.size };
+    });
+    for (const f of world.creel) {
+      world.log[f.species] = (world.log[f.species] ?? 0) + 1;
+      if (!world.best || f.coins > world.best.coins) world.best = f;
+    }
+    world.totalCaught = world.creel.length;
+    world.stats.caught = world.creel.length;
   }
 
-  // ---- simulation ------------------------------------------------------------
-
-  update(dt) {
-    this.time += dt;
-    // ambient shadows always swim
-    for (const s of this.shadows) {
-      s.phase += dt * 2.2;
-      if (s.interested && (this.state === 'wait' || this.state === 'bite')) {
-        const dx = this.bobber.x - s.x;
-        s.x += Math.sign(dx) * Math.min(Math.abs(dx), 55 * dt);
-        s.y += ((LAKE.waterY + 26) - s.y) * Math.min(1, dt * 2);
-      } else {
-        s.x += s.vx * dt;
-        s.y += Math.sin(s.phase) * 4 * dt;
-        if (s.x < 280) { s.x = 280; s.vx = Math.abs(s.vx); }
-        if (s.x > 930) { s.x = 930; s.vx = -Math.abs(s.vx); }
-      }
-    }
-    if (this.state === 'title' || this.paused || this.dayOver) return;
-    if (this.overlay === 'shop' || this.overlay === 'help') return; // clock holds in the shop
-
-    this.dayT += dt / DAY_SECONDS;
-    if (this.isDusk && !this.duskAnnounced) {
-      this.duskAnnounced = true;
-      this.emit('dusk');
-      this.say('Dusk. The bass wake — and something silver falls with the light…');
-    }
-    if (this.dayT >= 1) { this.dayT = 1; this.endDay(); return; }
-
-    if (this.charging) {
-      this.power += this.powerDir * dt * 130;
-      if (this.power >= 100) { this.power = 100; this.powerDir = -1; }
-      if (this.power <= 0) { this.power = 0; this.powerDir = 1; }
-    }
-
-    if (this.state === 'flight') {
-      this.bobber.vy += 900 * dt;
-      this.bobber.x += this.bobber.vx * dt;
-      this.bobber.y += this.bobber.vy * dt;
-      if (this.bobber.y >= LAKE.waterY && this.bobber.vy > 0) this.landBobber();
-    } else if (this.state === 'wait') {
-      this.bobber.dip = Math.max(0, this.bobber.dip - dt * 3);
-      // a shadow takes an interest as the wait runs down
-      if (this.waitTimer < 2.4 && !this.shadows.some((s) => s.interested)) {
-        const near = [...this.shadows].sort((a, b) => Math.abs(a.x - this.bobber.x) - Math.abs(b.x - this.bobber.x))[0];
-        if (near) near.interested = true;
-      }
-      if (this.nibblesLeft > 0) {
-        this.nibbleTimer -= dt;
-        if (this.nibbleTimer <= 0) {
-          this.nibblesLeft--;
-          this.bobber.dip = 0.45;
-          this.emit('nibble', { x: this.bobber.x });
-          this.nibbleTimer = range(this.rng, 0.9, 1.9);
-        }
-      }
-      this.waitTimer -= dt;
-      if (this.waitTimer <= 0) this.startBite();
-    } else if (this.state === 'bite') {
-      this.bobber.dip = 1;
-      // staged screenshots hold the plunge mid-window so the frame
-      // always shows the bite, the splash and the closing window
-      if (!this.stageHold) this.biteTimer -= dt;
-      if (this.biteTimer <= 0) {
-        this.say('Gone. It spat the hook and took the bait with it.', true);
-        this.emit('escape', { x: this.bobber.x });
-        this.escaped++;
-        this.resetToAim();
-      }
-    } else if (this.state === 'fight') {
-      this.updateFight(dt);
-    }
+  function stageBite() {
+    world.stageHold = true;
+    world.dayT = 40;
+    world.spot = 0;
+    world.band = 0;
+    world.coins = 12;
+    seedCreel([['perch', 0.42, 10], ['perch', 0.31, 8], ['minnow', 0.1, 6]]);
+    world.stats.casts = 5;
+    world.state = 'bite';
+    world.bobber = { x: 392, y: 196, plunge: 1 };
+    world.hookLeft = 0.62;
+    world.hookTotal = TIMING.hookWindowSeconds;
+    world.shadow.visible = true;
+    world.shadow.x = 392;
+    world.shadow.depth = 64;
+    world.shadow.interest = 1;
+    world.hint = 'It plunged! Hook it before the window drains!';
+    addSplash(392, 196, 16);
+    addRipple(392, 196, 2.2);
   }
 
-  updateFight(dt) {
-    const f = this.fight;
-    if (this.stageHold) {
-      // Screenshot staging holds the fight in its most readable frame:
-      // tension breathing in the green, a dart running, fish thrashing.
-      f.thrash += dt * 6;
-      f.tension = 57 + Math.sin(this.time * 2.2) * 9;
-      f.dart = 1;
-      f.dartDur = 1;
-      const homeX = LAKE.dockX + 96;
-      f.x = f.startX + (homeX - f.startX) * f.progress + 18;
-      return;
-    }
-    const strength = f.species.fight * (0.75 + Math.min(0.6, f.kg / 6));
-    f.thrash += dt * (4 + strength * 4);
-    // darts: the fish runs left or right; steer with it to ride the run
-    f.dartTimer -= dt;
-    if (f.dartTimer <= 0 && f.dartDur <= 0) {
-      f.dart = this.rng() < 0.5 ? -1 : 1;
-      f.dartDur = range(this.rng, 0.6, 1.1);
-      this.emit('dart', { dir: f.dart });
-    }
-    let dartLoad = 0;
-    if (f.dartDur > 0) {
-      f.dartDur -= dt;
-      const riding = this.steer === f.dart;
-      dartLoad = riding ? 4 : 26 * strength;
-      if (riding) f.progress += 0.02 * dt;
-      if (f.dartDur <= 0) { f.dart = 0; f.dartTimer = range(this.rng, 1.1, 2.4) / (0.7 + strength * 0.5); }
-    }
-    const lineMult = LINE_TENSION[this.gear.line];
-    if (this.reelHeld) {
-      f.tension += (20 * strength + dartLoad) * lineMult * dt;
-      const zone = f.tension < 30 ? 0.35 : f.tension <= 80 ? 1 : 0.55;
-      f.progress += 0.085 * NET_RATE[this.gear.net] * zone * dt * (1.15 - strength * 0.35);
-      this.emit('reel');
-    } else {
-      f.tension -= 26 * dt;
-      f.progress -= 0.006 * strength * dt;
-    }
-    f.tension += dartLoad * 0.4 * dt * (this.reelHeld ? 0 : 1);
-    f.tension = Math.max(0, Math.min(118, f.tension));
-    f.progress = Math.max(0, Math.min(1, f.progress));
-    // fish position: drawn toward the dock as it tires, offset by darts
-    const homeX = LAKE.dockX + 96;
-    f.x = f.startX + (homeX - f.startX) * f.progress + f.dart * 26 * Math.min(1, f.dartDur);
-    if (f.tension > 100) {
-      f.redTime += dt;
-      if (f.redTime > 0.35) { this.endFight(false, 'snap'); return; }
-    } else f.redTime = Math.max(0, f.redTime - dt * 2);
-    if (f.tension < 6) {
-      f.slackTime += dt;
-      if (f.slackTime > 2.0) { this.endFight(false, 'slack'); return; }
-    } else f.slackTime = 0;
-    if (f.progress >= 1) this.endFight(true);
+  function stageFight() {
+    world.stageHold = true;
+    world.dayT = TIMING.daySeconds * 0.86;
+    world.spot = 2;
+    world.band = 2;
+    world.gear.add('rod2');
+    world.coins = 74;
+    seedCreel([['perch', 0.42, 10], ['chub', 0.66, 16], ['carp', 1.4, 28], ['darter', 0.5, 34]]);
+    world.stats.casts = 11;
+    world.stats.escaped = 1;
+    world.escaped = 1;
+    world.state = 'fight';
+    world.bobber = { x: 742, y: 196, plunge: 1 };
+    world.fight = {
+      species: 'bass', name: 'Dusk Bass', strength: 1.7,
+      tension: 68, progress: 55, dart: 1, dartIn: 1.2,
+      fishX: 612, fishDepth: 84, leap: 0.55, leapIn: 3,
+      slack: 0, perfect: false,
+    };
+    world.hint = 'It darts right — lean LEFT (←) and reel!';
+    addSplash(612, 196, 14);
+    addRipple(612, 196, 2);
   }
 
-  // ---- staging helpers (used by shots.js to reach honest mid-game frames) ----
-
-  stageCast(power = 68, angle = 30) {
-    if (this.state === 'title') this.startDay();
-    this.aimAngle = angle;
-    this.castWith(power, angle);
-    for (let i = 0; i < 200 && this.state === 'flight'; i++) this.update(1 / 60);
+  function stageCatch() {
+    world.stageHold = true;
+    world.dayT = TIMING.daySeconds * 0.45;
+    world.spot = 1;
+    world.band = 1;
+    world.coins = 38;
+    seedCreel([['perch', 0.42, 10], ['chub', 0.66, 16], ['carp', 1.4, 28]]);
+    world.stats.casts = 8;
+    const koi = { species: 'koi', name: 'Lantern Koi', kg: 1.48, coins: 92, stars: 4, size: 'Prize' };
+    world.creel.push(koi);
+    world.log.koi = 1;
+    world.best = koi;
+    world.totalCaught = 4;
+    world.stats.caught = 4;
+    world.lastCatch = koi;
+    world.state = 'landed';
+    world.overlay = 'catch';
+    world.bobber = { x: 560, y: 196, plunge: 0 };
+    world.hint = 'Lantern Koi in the creel — worth 92c.';
   }
 
-  stageBite(speciesKey) {
-    if (this.state !== 'wait') this.stageCast();
-    this.bitingFish = this.rollBitingFish();
-    if (speciesKey) {
-      const species = speciesByKey(speciesKey);
-      const kg = Math.round(((species.weight[0] + species.weight[1]) / 2) * 100) / 100;
-      this.bitingFish = { species, kg, value: fishValue(species, kg) };
-    }
-    this.state = 'bite';
-    this.biteTimer = ROD_HOOK_WINDOW[this.gear.rod];
-    this.bobber.dip = 1;
-    const near = this.shadows[0];
-    if (near) { near.interested = true; near.x = this.bobber.x - 16; near.y = LAKE.waterY + 24; near.size = 76; }
+  function stageShop() {
+    world.stageHold = true;
+    world.dayT = TIMING.daySeconds * 0.6;
+    world.spot = 1;
+    world.band = 1;
+    world.coins = 30;
+    seedCreel([['bass', 2.2, 52], ['darter', 0.55, 36], ['carp', 1.1, 24], ['perch', 0.3, 10], ['minnow', 0.12, 8]]);
+    world.stats.casts = 9;
+    world.state = 'aim';
+    world.overlay = 'shop';
+    world.bobber = { x: 560, y: 196, plunge: 0 };
+    world.hint = 'Sell the creel, then stretch the rod budget.';
   }
 
-  stageFight(speciesKey, progress = 0.45) {
-    this.stageBite(speciesKey);
-    this.startFight(false);
-    this.stageHold = true;
-    this.fight.progress = progress;
-    this.fight.tension = 57;
-    this.fight.dart = 1;
-    this.fight.dartDur = 1;
-    this.steer = 1;
-    this.reelHeld = true;
-    const homeX = LAKE.dockX + 96;
-    this.fight.x = this.fight.startX + (homeX - this.fight.startX) * progress + 18;
-  }
-
-  stageCatch(speciesKey) {
-    this.stageFight(speciesKey, 0.97);
-    this.fight.progress = 1;
-    this.endFight(true);
-  }
+  Object.assign(world, {
+    update, startDay, newDay, chooseSpot, beginCharge, releaseCast,
+    reelIn, tryHook, sellCreel, buyGear, gearState, ledger,
+    phaseName, creelValue, logCount, speciesById,
+    stageBite, stageFight, stageCatch, stageShop,
+    forceBite: startBite,
+    setAim,
+  });
+  return world;
 }
