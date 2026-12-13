@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stillwater Ledger — a day of fishing</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div id="brand">
+      <div id="brand-mark" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M6 24c7-8 14-12 21-12 6 0 11 3 15 8l-6 4 6 4c-4 5-9 8-15 8-7 0-14-4-21-12z" fill="#f4b942"/><circle cx="34" cy="22" r="2.4" fill="#173a4d"/><path d="M6 24l-3-6v12z" fill="#e07b39"/></svg></div>
+      <div>
+        <h1>STILLWATER LEDGER</h1>
+        <p>cast at dawn, sell by dusk — every fish goes in the book</p>
+      </div>
+    </div>
+    <div id="chips">
+      <div class="chip"><span class="chip-label">DAY CLOCK</span><span id="chip-clock">6:00 AM</span><div id="sunbar"><div id="sunfill"></div></div></div>
+      <div class="chip"><span class="chip-label">COINS</span><span id="chip-coins">15</span></div>
+      <div class="chip"><span class="chip-label">CAUGHT</span><span id="chip-caught">0</span></div>
+      <div class="chip warn-chip"><span class="chip-label">IN THE CREEL</span><span id="chip-creel">0c</span></div>
+      <div class="chip"><span class="chip-label">BUILD</span><span>1</span></div>
+    </div>
+  </header>
+
+  <main id="stage">
+    <section id="lake-panel">
+      <canvas id="lake" width="960" height="600" aria-label="Stillwater Ledger fishing lake"></canvas>
+      <div id="toast" role="status"></div>
+
+      <div id="overlay-title" class="overlay">
+        <div class="card title-card">
+          <p class="kicker">A DAY OF FISHING · BUILD 1</p>
+          <h2>Stillwater Ledger</h2>
+          <p class="lede">One lake, one day, eight kinds of fish. Read the nibbles, set the hook on the plunge, and keep the line singing — not snapping — while the fish runs. Sell the creel, buy better tackle, and chase the Starfall Trout at dusk.</p>
+          <ul class="howto">
+            <li><b>Aim</b> with the mouse or ↑ ↓ · <b>hold</b> Space / mouse to charge, <b>release</b> to cast</li>
+            <li><b>Hook</b> with Space / click the instant the bobber plunges — nibbles are lies</li>
+            <li><b>Fight:</b> hold to reel, ease off in the red, and steer ← → with the fish's darts</li>
+            <li><b>Spots</b> 1 Reeds · 2 Deep Channel · 3 Lily Pads — each holds different fish</li>
+          </ul>
+          <button id="btn-start" class="big-btn">Start the day</button>
+          <p class="fine">P pause · S shop · H help · M sound · R new day</p>
+        </div>
+      </div>
+
+      <div id="overlay-catch" class="overlay hidden">
+        <div class="card catch-card">
+          <p class="kicker" id="catch-kicker">LANDED!</p>
+          <div id="catch-fish"></div>
+          <h2 id="catch-name">Sun Perch</h2>
+          <div id="catch-stats"></div>
+          <p id="catch-note"></p>
+          <button id="btn-catch-ok" class="big-btn">Into the creel</button>
+        </div>
+      </div>
+
+      <div id="overlay-shop" class="overlay hidden">
+        <div class="card shop-card">
+          <div class="shop-head"><h2>Tackle Shop</h2><span id="shop-coins"></span></div>
+          <p class="shop-sub">Sell the creel, then let better gear change the cast.</p>
+          <button id="btn-sell" class="sell-btn">Sell the creel</button>
+          <div id="shop-items"></div>
+          <button id="btn-shop-close" class="big-btn ghost">Back to the water (S)</button>
+        </div>
+      </div>
+
+      <div id="overlay-summary" class="overlay hidden">
+        <div class="card summary-card">
+          <p class="kicker">DUSK · THE DAY IS DONE</p>
+          <h2 id="summary-title">Day's worth</h2>
+          <div id="summary-body"></div>
+          <button id="btn-next-day" class="big-btn">Fish another day</button>
+        </div>
+      </div>
+
+      <div id="overlay-help" class="overlay hidden">
+        <div class="card help-card">
+          <h2>Reading the water</h2>
+          <ul class="howto">
+            <li><b>Nibbles</b> dip the bobber gently — hook then and you scare the fish.</li>
+            <li><b>The plunge</b> is the bite: bobber vanishes, splash flies. Hook inside the window.</li>
+            <li><b>Tension:</b> green reels fast, yellow creeps, red snaps. Slack line for long and the hook shakes free.</li>
+            <li><b>Darts:</b> when the fish runs left or right, hold that arrow to ride the run instead of fighting it.</li>
+            <li><b>Depth bands:</b> short casts meet minnows and perch; long casts reach carp, mossbacks and worse.</li>
+            <li><b>Dusk</b> wakes the Dusk Bass and the legendary Starfall Trout. Save your best bait.</li>
+          </ul>
+          <button id="btn-help-close" class="big-btn ghost">Close (H)</button>
+        </div>
+      </div>
+
+      <div id="overlay-pause" class="overlay hidden">
+        <div class="card pause-card"><h2>Paused</h2><p>The lake waits. Press P to keep fishing.</p></div>
+      </div>
+    </section>
+
+    <aside id="side">
+      <section class="panel" id="spot-panel">
+        <h3>THE SPOT <span id="spot-hint">keys 1 · 2 · 3</span></h3>
+        <div id="spot-tabs"></div>
+        <p id="spot-desc"></p>
+      </section>
+      <section class="panel" id="log-panel">
+        <h3>CATCH LOG <span id="log-count"></span></h3>
+        <div id="log-rows"></div>
+        <div id="log-foot"></div>
+      </section>
+      <section class="panel" id="tackle-panel">
+        <h3>YOUR TACKLE</h3>
+        <div id="tackle-rows"></div>
+        <button id="btn-shop" class="side-btn">Open the tackle shop (S)</button>
+      </section>
+    </aside>
+  </main>
+
+  <footer id="actionbar">
+    <button id="btn-action" class="action-btn">CAST</button>
+    <div id="meter-wrap">
+      <div id="meter-label">CAST POWER</div>
+      <div id="meter"><div id="meter-fill"></div><div id="meter-zone"></div><div id="meter-needle"></div></div>
+      <div id="meter-sub">hold Space or mouse to charge — release to cast</div>
+    </div>
+    <div id="progress-wrap" class="hidden">
+      <div id="progress-label">FISH TIREDNESS</div>
+      <div id="progress"><div id="progress-fill"></div></div>
+      <div id="progress-sub">steer with the darts: ← →</div>
+    </div>
+    <div id="hint">Mouse aims · hold to charge · release to cast</div>
+    <div id="foot-btns">
+      <button id="btn-pause" class="foot-btn">Pause</button>
+      <button id="btn-help" class="foot-btn">Help</button>
+      <button id="btn-sound" class="foot-btn">Sound: on</button>
+      <button id="btn-restart" class="foot-btn">New day</button>
+    </div>
+  </footer>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
